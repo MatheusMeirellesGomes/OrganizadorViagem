@@ -108,6 +108,8 @@ export type Trip = {
   prep?: Record<string, import("./journey/prep").PrepState>;
   /** Central de Reservas: situação e prazo de cancelamento por item da carteira ("t:", "s:", "v:", "r:"). */
   bookings?: Record<string, import("./bookings/central").BookingInfo>;
+  /** Planejamento e orçamento: opções, estimativas, cenários e cotações. */
+  plan?: import("./plan/plan").TripPlan;
   /** Diário de viagem: registros por dia. */
   journal?: import("./diary/diary").JournalEntry[];
 };

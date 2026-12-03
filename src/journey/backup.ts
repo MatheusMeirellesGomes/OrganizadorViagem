@@ -5,6 +5,7 @@ import { cleanVehicle } from "./vehicles";
 import { cleanPacking } from "./packing";
 import { cleanReminders } from "./reminders";
 import { cleanBookings } from "../bookings/central";
+import { cleanPlan } from "../plan/plan";
 import { cleanPrep } from "./prep";
 import { isWalletCategory } from "./wallet";
 import type { Comparison } from "./vehicles";
@@ -135,5 +136,10 @@ export function parseJourney(v: Record<string, unknown>, trip: Trip, maps: Maps)
     return id ? [[k[0] + ":" + id, info] as const] : [];
   });
   trip.bookings = bookings.length ? Object.fromEntries(bookings) : undefined;
+  // Planejamento: opções reservadas apontam para os ids novos.
+  trip.plan = cleanPlan(v.plan, (key) => {
+    const id = bookingRefs[key[0]]?.get(key.slice(2));
+    return id ? key[0] + ":" + id : undefined;
+  });
   trip.carComparison = cleanComparison(v.carComparison);
 }
