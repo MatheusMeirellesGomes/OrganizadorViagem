@@ -127,17 +127,18 @@ import { StaysPanel, ReservationLinks } from "./StaysPanel";
 import { TripCalendar } from "./TripCalendar";
 import { MigrationPanel } from "./MigrationPanel";
 import { HomeToday } from "./home/HomeToday";
-import { DiaryPanel, GuidePanel, ProfilePage, ReservationsCenter, SearchPage } from "./LazyMaps";
+import { DiaryPanel, GuidePanel, PlanPage, ProfilePage, ReservationsCenter, SearchPage } from "./LazyMaps";
 import { loadWishes, mergeWishes, saveWishes } from "./traveler/wishlist";
 import { startWishSync } from "./traveler/wishSync";
 import type { SearchKind } from "./search/links";
+import type { PlanSection } from "./plan/PlanPage";
 type Page = "home" | "trips" | "bookings" | "search" | "explore" | "map" | "history" | "profile";
 type Modal = "trip" | "activity" | "reservation" | null;
 const nav = [
   { id: "home", label: "Visão geral", icon: LayoutDashboard },
   { id: "trips", label: "Minhas viagens", icon: PlaneTakeoff },
   { id: "bookings", label: "Central de Reservas", icon: CalendarCheck },
-  { id: "search", label: "Pesquisar e comparar", icon: TicketsPlane },
+  { id: "search", label: "Planejar e Reservar", icon: TicketsPlane },
   { id: "explore", label: "Explorar", icon: Search },
   { id: "map", label: "Meu mapa", icon: Globe2 },
   { id: "history", label: "Histórico", icon: BookOpen },
@@ -146,7 +147,7 @@ const pageTitles = {
   home: "Seu próximo caminho começa aqui.",
   trips: "Todos os seus próximos capítulos.",
   bookings: "Tudo o que você reservou, num lugar só.",
-  search: "Ache voos, hotéis, carros e passeios.",
+  search: "Quanto vai custar a sua viagem?",
   explore: "Encontre o que faz a viagem valer.",
   map: "O mundo, do seu jeito.",
   history: "Cada viagem tem seu lugar.",
@@ -158,6 +159,7 @@ function App() {
   const [mapTrip, setMapTrip] = useState(""),
     [mapPoint, setMapPoint] = useState<Coordinates | undefined>();
   const [searchKind, setSearchKind] = useState<SearchKind>("flights");
+  const [planSection, setPlanSection] = useState<PlanSection>("resumo");
   const [page, setPage] = useState<Page>("home"),
     [trips, setTrips] = useState<Trip[]>(readLocal),
     [localChoice, setLocalChoice] = useState(() => {
@@ -698,6 +700,7 @@ function App() {
       onTraveler={() => setTraveler(true)}
       onSearch={(k) => {
         setSearchKind(k);
+        setPlanSection(k === "flights" ? "voos" : k === "hotels" ? "hospedagens" : k === "cars" ? "carros" : "passeios");
         go("search");
       }}
       onGo={go}
@@ -1658,7 +1661,7 @@ function App() {
                       : page === "bookings"
                         ? tr("Voos, hospedagens, carros e ingressos de todas as viagens, com situação, prazos e valores.")
                         : page === "search"
-                          ? tr("Pesquise nos sites que você já usa, já preenchidos com a sua viagem, e compare as opções aqui.")
+                          ? tr("Compare voos, hotéis, carros e passeios, escolha o que entra no orçamento e acompanhe reservas e pagamentos.")
                         : tr("Cada viagem começa com uma possibilidade. Organize do seu jeito.")}
                   </p>
                 </div>
@@ -1880,15 +1883,27 @@ function App() {
                 </>
               )}
               {page === "search" && (
-                <SearchPage
+                <PlanPage
                   trips={trips}
                   onSave={save}
                   busy={busy}
-                  initialKind={searchKind}
+                  initialSection={planSection}
                   onOpen={(t, tabName) => {
                     openTrip(t);
                     setTab(tabName);
                   }}
+                  search={(t) => (
+                    <SearchPage
+                      trips={t ? [t, ...trips.filter((x) => x.id !== t.id)] : trips}
+                      onSave={save}
+                      busy={busy}
+                      initialKind={searchKind}
+                      onOpen={(tr2, tabName) => {
+                        openTrip(tr2);
+                        setTab(tabName);
+                      }}
+                    />
+                  )}
                 />
               )}
               {page === "bookings" && (

@@ -5,13 +5,14 @@
  * never suffer from floating point errors.
  */
 
-export type ExpenseStatus = "planned" | "reserved" | "partial" | "paid" | "cancelled";
+export type ExpenseStatus = "planned" | "reserved" | "partial" | "paid" | "cancelled" | "refunded";
 export const statusLabels: Record<ExpenseStatus, string> = {
   planned: "Previsto",
   reserved: "Reservado",
   partial: "Parcialmente pago",
   paid: "Pago",
   cancelled: "Cancelado",
+  refunded: "Reembolsado",
 };
 export const expenseCategories: Record<string, string> = {
   flights: "Passagens",
@@ -22,10 +23,14 @@ export const expenseCategories: Record<string, string> = {
   parking: "Estacionamentos",
   transit: "Transporte público",
   food: "Alimentação",
-  tickets: "Ingressos",
+  trains: "Trens e ônibus",
+  tickets: "Passeios e ingressos",
   shopping: "Compras",
-  insurance: "Seguros",
+  insurance: "Seguro viagem",
+  internet: "Internet e telefonia",
+  documents: "Documentação",
   other: "Outros gastos",
+  emergency: "Reserva de emergência",
 };
 
 export type Participant = { id: string; name: string; group?: string };
@@ -107,7 +112,7 @@ export function paidMinor(x: Expense): number {
 }
 /** Planned total, in minor units (cancelled counts as zero). */
 export function plannedMinor(x: Expense): number {
-  if (statusOf(x) === "cancelled") return 0;
+  if (statusOf(x) === "cancelled" || statusOf(x) === "refunded") return 0;
   return toMinor(x.estimate ?? x.amount, x.currency);
 }
 
@@ -229,7 +234,7 @@ export function summarize(
     const planned = converted(plannedMinor(x), x, reference);
     const spent = converted(paidMinor(x), x, reference);
     if (planned === undefined || spent === undefined) {
-      if (statusOf(x) !== "cancelled") s.unconverted.push(x);
+      if (statusOf(x) !== "cancelled" && statusOf(x) !== "refunded") s.unconverted.push(x);
       continue;
     }
     s.planned += planned;

@@ -310,7 +310,7 @@ function parseMoney(
       return { id, name: text(p.name).slice(0, 80), group: text(p.group).slice(0, 80) || undefined };
     });
   const person = (x: unknown) => people.get(text(x));
-  const statuses = ["planned", "reserved", "partial", "paid", "cancelled"];
+  const statuses = ["planned", "reserved", "partial", "paid", "cancelled", "refunded"];
   trip.expenses = list(v.expenses)
     .map(object)
     .filter((x) => isCurrency(text(x.currency)) && ((finite(x.amount) ?? -1) > 0 || (finite(x.estimate) ?? -1) > 0) && (finite(x.amount) ?? 0) >= 0)

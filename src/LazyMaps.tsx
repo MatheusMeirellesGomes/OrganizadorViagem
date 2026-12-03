@@ -25,6 +25,7 @@ const loaders = {
   diary: () => import("./diary/DiaryPanel"),
   guide: () => import("./guide/GuidePanel"),
   profile: () => import("./profile/ProfilePage"),
+  plan: () => import("./plan/PlanPage"),
 };
 
 export function preloadHeavyParts() {
@@ -206,6 +207,16 @@ export function ProfilePage(props: ComponentProps<typeof import("./profile/Profi
     <LoadBoundary>
       <Suspense fallback={<Loading />}>
         <ProfileLazy {...props} />
+      </Suspense>
+    </LoadBoundary>
+  );
+}
+const PlanLazy = lazy(() => loaders.plan().then((m) => ({ default: m.PlanPage })));
+export function PlanPage(props: ComponentProps<typeof import("./plan/PlanPage").PlanPage>) {
+  return (
+    <LoadBoundary>
+      <Suspense fallback={<Loading />}>
+        <PlanLazy {...props} />
       </Suspense>
     </LoadBoundary>
   );
