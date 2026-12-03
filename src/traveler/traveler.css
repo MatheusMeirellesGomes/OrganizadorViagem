@@ -1099,3 +1099,8 @@
     overflow-y: auto;
   }
 }
+
+/* Busca completa: mais resultados chegando e continuar. */
+.tv-growing { color: var(--text-muted); font-weight: 400; white-space: nowrap; }
+.tv-growing svg { vertical-align: -2px; }
+.tv-more { list-style: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 12px 4px 4px; font-size: 0.85rem; color: var(--text-muted); text-align: center; }

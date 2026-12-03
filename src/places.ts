@@ -53,6 +53,7 @@ export const categories: Record<string, string> = {
   fast_food: "Lanches",
   food_court: "Praças de alimentação",
   ice_cream: "Sorveterias",
+  bar: "Bares",
   other: "Outros lugares",
 };
 export function validPoint(p: Point) {

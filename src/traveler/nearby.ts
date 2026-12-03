@@ -1,5 +1,5 @@
 import { distanceKm, validPoint, type Place, type Point } from "../places";
-import { nominatimEndpoint, toOsmElements, viewbox } from "../osm-places";
+import { nominatimEndpoint, nominatimTurn, toOsmElements, viewbox } from "../osm-places";
 import { hoursOf } from "../explore/restaurants";
 import { isOpenAt, minuteOfWeek } from "../explore/hours";
 import { safeExternalUrl } from "../travel-mode";
@@ -33,23 +33,43 @@ export const transportKinds: ServiceKind[] = [
   { id: "parking", label: "Estacionamentos", phrase: "parking", match: [["amenity", ["parking"]]] },
   { id: "taxi", label: "Pontos de táxi", phrase: "taxi", match: [["amenity", ["taxi"]]] },
   { id: "bike", label: "Bicicletas compartilhadas", phrase: "bicycle rental", match: [["amenity", ["bicycle_rental"]]] },
+  { id: "car_rental", label: "Aluguel de carros", phrase: "car rental", match: [["amenity", ["car_rental"]]] },
+  { id: "ferry", label: "Barcas e balsas", phrase: "ferry terminal", match: [["amenity", ["ferry_terminal"]]] },
 ];
 
 export const serviceKinds: ServiceKind[] = [
   { id: "pharmacy", label: "Farmácias", phrase: "pharmacy", match: [["amenity", ["pharmacy"]], ["shop", ["chemist"]]] },
   { id: "hospital", label: "Hospitais", phrase: "hospital", match: [["amenity", ["hospital", "clinic"]]] },
-  { id: "supermarket", label: "Supermercados", phrase: "supermarket", match: [["shop", ["supermarket", "convenience"]]] },
+  { id: "supermarket", label: "Supermercados", phrase: "supermarket", match: [["shop", ["supermarket"]]] },
   { id: "toilets", label: "Banheiros públicos", phrase: "toilets", match: [["amenity", ["toilets"]]] },
   { id: "atm", label: "Caixas eletrônicos", phrase: "atm", match: [["amenity", ["atm", "bank"]]] },
   { id: "fuel", label: "Postos de combustível", phrase: "fuel", match: [["amenity", ["fuel"]]] },
   { id: "info", label: "Informação turística", phrase: "tourist information", match: [["tourism", ["information"]]] },
   { id: "embassy", label: "Consulados e embaixadas", phrase: "embassy", match: [["office", ["diplomatic"]], ["amenity", ["embassy"]], ["diplomatic", ["embassy", "consulate"]]] },
+  { id: "convenience", label: "Lojas de conveniência", phrase: "convenience store", match: [["shop", ["convenience"]]] },
+  { id: "police", label: "Polícia", phrase: "police", match: [["amenity", ["police"]]] },
+  { id: "post", label: "Correios", phrase: "post office", match: [["amenity", ["post_office"]]] },
+  { id: "laundry", label: "Lavanderias", phrase: "laundry", match: [["shop", ["laundry", "dry_cleaning"]]] },
+  { id: "doctors", label: "Clínicas e médicos", phrase: "doctors", match: [["amenity", ["doctors", "clinic"]]] },
 ];
 
 export const shoppingKinds: ServiceKind[] = [
   { id: "mall", label: "Shoppings", phrase: "shopping mall", match: [["shop", ["mall", "department_store"]]] },
   { id: "market", label: "Mercados e feiras", phrase: "marketplace", match: [["amenity", ["marketplace"]]] },
   { id: "souvenir", label: "Lembranças", phrase: "souvenir shop", match: [["shop", ["gift", "souvenir"]]] },
+  { id: "clothes", label: "Roupas e calçados", phrase: "clothes shop", match: [["shop", ["clothes", "shoes", "boutique"]]] },
+  { id: "books", label: "Livrarias", phrase: "bookshop", match: [["shop", ["books"]]] },
+];
+
+/*
+ * Frases da busca completa do Modo Viajante (comida e pontos turísticos do
+ * OpenStreetMap, além das atrações do Wikidata). Cada frase é paginada até o
+ * fim dentro do raio.
+ */
+export const foodDeepPhrases = ["restaurant", "bakery", "cafe", "fast food", "ice cream", "bar", "food court"];
+export const attractionDeepPhrases = [
+  "attraction", "museum", "gallery", "viewpoint", "monument", "memorial", "church", "castle", "ruins",
+  "archaeological site", "park", "garden", "square", "theatre", "zoo", "aquarium", "theme park", "beach", "waterfall", "marketplace",
 ];
 
 export const allServiceKinds = [...transportKinds, ...serviceKinds, ...shoppingKinds];
@@ -57,9 +77,6 @@ export const allServiceKinds = [...transportKinds, ...serviceKinds, ...shoppingK
 export function serviceKindOf(tags: Record<string, string>): ServiceKind | undefined {
   return allServiceKinds.find((k) => k.match.some(([key, values]) => values.includes(tags[key] ?? "")));
 }
-
-let lastRequest = 0;
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Busca um tipo de serviço no raio. Aceita lugares sem nome (um banheiro, um caixa). */
 export async function searchServices(
@@ -73,9 +90,7 @@ export async function searchServices(
   const out: Place[] = [];
   let failures = 0;
   for (const [i, kind] of kinds.entries()) {
-    const pause = lastRequest + gapMs - Date.now();
-    if (pause > 0) await wait(pause);
-    lastRequest = Date.now();
+    await nominatimTurn(gapMs, signal);
     const params = new URLSearchParams({
       q: kind.phrase,
       format: "jsonv2",
@@ -140,6 +155,8 @@ const singular: Record<string, string> = {
   airport: "Aeroporto", parking: "Estacionamento", taxi: "Ponto de táxi", bike: "Bicicletas compartilhadas", pharmacy: "Farmácia",
   hospital: "Hospital", supermarket: "Mercado", toilets: "Banheiro público", atm: "Caixa eletrônico", fuel: "Posto de combustível",
   info: "Informação turística", embassy: "Representação diplomática", mall: "Shopping", market: "Mercado ou feira", souvenir: "Loja de lembranças",
+  car_rental: "Aluguel de carros", ferry: "Terminal de barcas", convenience: "Loja de conveniência", police: "Polícia", post: "Correios",
+  laundry: "Lavanderia", doctors: "Clínica", clothes: "Loja de roupas", books: "Livraria",
 };
 export const serviceLabel = (category: string) => {
   const kind = allServiceKinds.find((k) => "svc:" + k.id === category);

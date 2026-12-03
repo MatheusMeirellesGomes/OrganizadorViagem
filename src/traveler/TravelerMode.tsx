@@ -51,14 +51,14 @@ import {
 import { t as tr, tf, formatNumber, getLocale, useLanguage } from "../i18n";
 import { categories, distanceKm, validPoint, type Place, type Point } from "../places";
 import type { Trip } from "../model";
-import { searchAttractions, searchFood } from "../explore/service";
+import { searchAttractions } from "../explore/service";
 import { verifiedPhoto } from "../explore/photos";
 import { suggest as suggestPlaces, geocodeAddress, type Suggestion as SearchHit } from "../explore/search";
 import { addToItinerary } from "../explore/trip";
 import { wikiLanguage } from "../catalog-service";
-import { nominatimEndpoint } from "../osm-places";
-import { accessibilityOf, addressOf, filterNearby, openNow, searchServices, serviceKinds, serviceLabel, shoppingKinds, transportKinds, walkMinutes, type NearbyFilters, type ServiceKind } from "./nearby";
-import { activeFilterCount, categoryById, categoryOf, clusterPoints, colorOf, defaultKinds, RADIUS_STEPS, radiusText, sortResults, travelerCategories, type CategoryId, type Sort, type Source } from "./categories";
+import { deepComplete, deepPlaces, deepState, mergePlaces, nominatimEndpoint, searchNominatimDeep, toOsmElements, type DeepState, type NominatimItem } from "../osm-places";
+import { accessibilityOf, addressOf, attractionDeepPhrases, filterNearby, foodDeepPhrases, openNow, servicePlaces, serviceKinds, serviceLabel, shoppingKinds, transportKinds, walkMinutes, type NearbyFilters, type ServiceKind } from "./nearby";
+import { activeFilterCount, categoryById, categoryOf, clusterPoints, colorOf, defaultKinds, isFood, RADIUS_STEPS, radiusText, sortResults, travelerCategories, type CategoryId, type Sort, type Source } from "./categories";
 import { markerSvg, svgIcon } from "./markerIcons";
 import { planWalk, presets, removeStop, reorder, suggestNow, type Preset, type WalkPlan } from "./suggest";
 import { externalRoutes, travelRoute, type Mode, type TravelRoute } from "./routes";
@@ -93,6 +93,44 @@ const categoryIcons: Record<CategoryId, typeof Camera> = {
 const kindLists: Record<OsmSource, ServiceKind[]> = { transport: transportKinds, services: serviceKinds, shopping: shoppingKinds };
 const isOsm = (s: Source): s is OsmSource => s === "transport" || s === "services" || s === "shopping";
 const pointKey = (p: Point) => `${p.lat.toFixed(3)},${p.lng.toFixed(3)}`;
+
+/* Busca completa: estado de cada fonte, para continuar depois, e cache de 24 h. */
+type DeepRun = { source: Source; key: string; at: Point; radius: number; state: DeepState; wiki?: Place[] };
+const CACHE_KEY = "gomes-perto-cache-v1";
+const DAY = 86400000;
+function readNearCache(key: string): Place[] | undefined {
+  try {
+    const all = JSON.parse(localStorage.getItem(CACHE_KEY) || "{}") as Record<string, { at: number; places: Place[] }>;
+    const hit = all[key];
+    return hit && Date.now() - hit.at < DAY && Array.isArray(hit.places) ? hit.places : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function writeNearCache(key: string, places: Place[]) {
+  try {
+    const all = JSON.parse(localStorage.getItem(CACHE_KEY) || "{}") as Record<string, { at: number; places: Place[] }>;
+    all[key] = { at: Date.now(), places };
+    const keep = Object.entries(all)
+      .filter(([, v]) => Date.now() - v.at < DAY)
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, 6);
+    localStorage.setItem(CACHE_KEY, JSON.stringify(Object.fromEntries(keep)));
+  } catch {
+    try {
+      localStorage.removeItem(CACHE_KEY);
+    } catch {
+      /* sem armazenamento: só não guarda */
+    }
+  }
+}
+const deepPhrases = (s: Source, k: Record<OsmSource, ServiceKind[]>) => (s === "food" ? foodDeepPhrases : s === "attractions" ? attractionDeepPhrases : k[s].map((x) => x.phrase));
+function placesOf(run: DeepRun, items: NominatimItem[] = run.state.items): Place[] {
+  const { source: s, at, radius: r } = run;
+  if (s === "food") return deepPlaces(items, at, r, (p) => isFood(p.category));
+  if (s === "attractions") return mergePlaces(run.wiki ?? [], deepPlaces(items, at, r, (p) => !isFood(p.category) && p.category !== "other"));
+  return servicePlaces(toOsmElements(items) as Parameters<typeof servicePlaces>[0], at, r);
+}
 
 function useWide() {
   const query = "(min-width: 900px)";
@@ -139,6 +177,10 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
   const [view, setView] = useState(0);
   const [region, setRegion] = useState<string>();
   const [loading, setLoading] = useState<string>();
+  const [growing, setGrowing] = useState(false);
+  const [incomplete, setIncomplete] = useState<Partial<Record<Source, boolean>>>({});
+  const [shownCount, setShownCount] = useState(60);
+  const runs = useRef<Partial<Record<Source, DeepRun>>>({});
   const [error, setError] = useState<string>();
   const [selected, setSelected] = useState<Place>();
   const [hovered, setHovered] = useState<string>();
@@ -277,6 +319,43 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
 
   // Buscas: cada fonte é baixada uma vez por ponto + raio (+ tipos, no OpenStreetMap).
   const keyFor = (s: Source, at: Point, r: number, k = kinds) => `${pointKey(at)}|${r}${isOsm(s) ? "|" + k[s].map((x) => x.id).join(",") : ""}`;
+  /** Continua a busca completa das fontes, aos poucos, até acabar ou até o limite desta rodada. */
+  const grow = useCallback(
+    async (list: DeepRun[], stop: AbortController, budget = 60) => {
+      if (!list.length) return;
+      setGrowing(true);
+      setIncomplete((o) => ({ ...o, ...Object.fromEntries(list.map((r) => [r.source, true])) }));
+      try {
+        while (budget > 0 && list.some((r) => !deepComplete(r.state))) {
+          for (const run of list) {
+            if (deepComplete(run.state) || budget <= 0) continue;
+            const before = run.state.requests;
+            await searchNominatimDeep(run.at, run.state, {
+              budget: Math.min(3, budget),
+              language: lang,
+              signal: stop.signal,
+              onItems: (items) => !stop.signal.aborted && setPlaces((o) => ({ ...o, [run.source]: placesOf(run, items) })),
+            }).catch((e) => {
+              if (stop.signal.aborted) throw e;
+            });
+            budget -= Math.max(1, run.state.requests - before);
+            if (run.state.failures > 6) budget = 0;
+          }
+        }
+        for (const run of list) {
+          const done = deepComplete(run.state);
+          if (done) writeNearCache(run.source + "|" + lang + "|" + run.key, placesOf(run));
+          setIncomplete((o) => ({ ...o, [run.source]: !done }));
+        }
+      } catch {
+        /* cancelada: o que já chegou continua na tela */
+      } finally {
+        if (loadAbort.current === stop) setGrowing(false);
+      }
+    },
+    [lang],
+  );
+
   const load = useCallback(
     async (sources: Source[], at: Point, r: number, k = kinds, force = false) => {
       const todo = sources.filter((s) => force || loadedFor[s] !== keyFor(s, at, r, k));
@@ -285,26 +364,79 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
       const stop = new AbortController();
       loadAbort.current = stop;
       setError(undefined);
+      setGrowing(false);
+      const started: DeepRun[] = [];
       try {
         for (const s of todo) {
+          const key = keyFor(s, at, r, k);
+          const hit = force ? undefined : readNearCache(s + "|" + lang + "|" + key);
+          if (hit) {
+            setPlaces((old) => ({ ...old, [s]: hit }));
+            setLoadedFor((o) => ({ ...o, [s]: key }));
+            setIncomplete((o) => ({ ...o, [s]: false }));
+            continue;
+          }
           setLoading(s === "food" ? tr("Procurando onde comer…") : isOsm(s) ? tr("Consultando o OpenStreetMap…") : tr("Procurando lugares por perto…"));
-          let found: Place[];
-          if (s === "attractions") found = (await searchAttractions(at, r, { lang, signal: stop.signal, storage: localStorage })).places;
-          else if (s === "food") found = (await searchFood(at, r, [], { lang, signal: stop.signal, storage: localStorage })).places;
-          else found = await searchServices(at, r, k[s], { signal: stop.signal, language: lang });
+          const run: DeepRun = { source: s, key, at, radius: r, state: deepState(deepPhrases(s, k), r) };
+          if (s === "attractions") {
+            try {
+              run.wiki = (await searchAttractions(at, r, { lang, signal: stop.signal, storage: localStorage })).places;
+              setPlaces((old) => ({ ...old, [s]: run.wiki! }));
+            } catch (e) {
+              if (stop.signal.aborted) return;
+              run.wiki = [];
+              void e;
+            }
+          }
           if (stop.signal.aborted) return;
-          setPlaces((old) => ({ ...old, [s]: found }));
-          setLoadedFor((o) => ({ ...o, [s]: keyFor(s, at, r, k) }));
+          runs.current[s] = run;
+          // Atrações já têm o Wikidata na tela; comida e serviços mostram a primeira página e seguem aos poucos.
+          const first = s === "attractions" ? 0 : 1;
+          try {
+            await searchNominatimDeep(at, run.state, {
+              budget: first,
+              language: lang,
+              signal: stop.signal,
+              onItems: (items) => !stop.signal.aborted && setPlaces((old) => ({ ...old, [s]: placesOf(run, items) })),
+            });
+          } catch (e) {
+            if (stop.signal.aborted) return;
+            if (!run.wiki?.length) throw e instanceof Error && e.message === "OpenStreetMap unavailable" ? new Error("Não foi possível consultar o OpenStreetMap agora.") : e;
+          }
+          if (stop.signal.aborted) return;
+          setPlaces((old) => ({ ...old, [s]: placesOf(run) }));
+          setLoadedFor((o) => ({ ...o, [s]: key }));
+          started.push(run);
         }
       } catch (e) {
         if (!stop.signal.aborted) setError(e instanceof Error ? tr(e.message) : tr("Não foi possível buscar agora."));
+        return;
       } finally {
         if (loadAbort.current === stop) setLoading(undefined);
       }
+      // Primeira página de cada tipo já na tela; o resto chega aos poucos.
+      await grow(started, stop);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [kinds, lang, loadedFor],
+    [kinds, lang, loadedFor, grow],
   );
+
+  /** "Buscar mais lugares": continua de onde a busca completa parou. */
+  function continueSearch() {
+    const list = cat.sources.map((s) => runs.current[s]).filter((r): r is DeepRun => !!r && r.key === loadedFor[r.source] && !deepComplete(r.state));
+    if (!list.length) return;
+    loadAbort.current?.abort();
+    const stop = new AbortController();
+    loadAbort.current = stop;
+    list.forEach((r) => {
+      r.state.failures = 0;
+      r.state.streams.forEach((x) => (x.failures = 0));
+    });
+    void grow(list, stop);
+  }
+  const canGrow = !growing && !loading && cat.sources.some((s) => incomplete[s] && runs.current[s]?.key === loadedFor[s]);
+  useEffect(() => setShownCount(60), [category, center?.lat, center?.lng, radius]);
+
   // Busca automática: ao ter posição, ao trocar de categoria ou de raio (OpenStreetMap só ao tocar em Buscar).
   useEffect(() => {
     if (!center || tab !== "near") return;
@@ -364,8 +496,9 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
         .on("click", () => openPlace(p, "map"))
         .addTo(layer);
     };
-    const list = shown.slice(0, 300);
-    if (list.length > 25 && m.getZoom() < 16) {
+    const bounds = m.getBounds().pad(0.3);
+    const list = shown.length > 300 ? shown.filter((p) => bounds.contains([p.coordinates.lat, p.coordinates.lng]) || p.id === selected?.id) : shown;
+    if (list.length > 25 && m.getZoom() < 17) {
       const items = list.map((p) => ({ ...m.latLngToLayerPoint([p.coordinates.lat, p.coordinates.lng]), item: p }));
       for (const c of clusterPoints(items)) {
         if (c.items.length === 1 || c.items.some((p) => p.id === selected?.id)) c.items.forEach(pin);
@@ -750,6 +883,12 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
           ) : (
             <>
               <b>{results.length === 1 ? tr("1 lugar") : tf("{n} lugares", { n: results.length })}</b> · {tr(cat.label)}
+              {growing && (
+                <span className="tv-growing">
+                  {" · "}
+                  <Loader2 size={12} className="spin" aria-hidden="true" /> {tr("buscando mais…")}
+                </span>
+              )}
             </>
           )}
         </p>
@@ -789,7 +928,7 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
     </p>
   ) : (
     <ul className="traveler-cards" ref={listEl}>
-      {results.slice(0, 120).map(({ place: p, km }) => (
+      {results.slice(0, shownCount).map(({ place: p, km }) => (
         <PlaceCard
           key={p.id}
           place={p}
@@ -806,6 +945,22 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
           onSave={() => saveWish(p)}
         />
       ))}
+      {(results.length > shownCount || canGrow) && (
+        <li className="tv-more">
+          {results.length > shownCount ? (
+            <button className="secondary small" onClick={() => setShownCount((n) => n + 60)}>
+              {tf("Mostrar mais {n}", { n: Math.min(60, results.length - shownCount) })}
+            </button>
+          ) : (
+            <>
+              <span>{tr("Ainda há lugares do OpenStreetMap neste raio.")}</span>
+              <button className="secondary small" onClick={continueSearch}>
+                <RefreshCw size={14} /> {tr("Buscar mais lugares")}
+              </button>
+            </>
+          )}
+        </li>
+      )}
     </ul>
   );
 

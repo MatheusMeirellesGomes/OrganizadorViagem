@@ -14,6 +14,8 @@ const NATURE = new Set(["park", "garden", "nature", "beach", "viewpoint", "mount
 const MUSEUM = new Set(["museum", "gallery", "art_gallery"]);
 const CAFE = new Set(["cafe", "bakery", "pastry", "ice_cream", "coffee_shop", "tea"]);
 const FOOD = new Set(["restaurant", "fast_food", "food_court", "pub", "bar", "biergarten", ...CAFE]);
+/** Categorias de comida e bebida (para filtrar a busca completa). */
+export const isFood = (category: string) => FOOD.has(category);
 const kindIds = (list: ServiceKind[]) => new Set(list.map((k) => "svc:" + k.id));
 const TRANSPORT = kindIds(transportKinds);
 const SERVICES = kindIds(serviceKinds);
@@ -39,7 +41,7 @@ export const travelerCategories: Category[] = [
   { id: "all", label: "Tudo", sources: ["attractions", "food"], color: "#2f6b55", match: (p) => !["transport", "services", "shopping"].includes(categoryOf(p)) },
   { id: "attractions", label: "Atrações", sources: ["attractions"], color: "#2f6b55", match: is("attractions") },
   { id: "restaurants", label: "Restaurantes", sources: ["food"], color: "#c2652f", match: is("restaurants") },
-  { id: "cafes", label: "Cafeterias", sources: ["food"], color: "#8a5a36", match: is("cafes") },
+  { id: "cafes", label: "Padarias e cafés", sources: ["food"], color: "#8a5a36", match: is("cafes") },
   { id: "nature", label: "Natureza", sources: ["attractions"], color: "#3f8a4f", match: is("nature") },
   { id: "museums", label: "Museus", sources: ["attractions"], color: "#6a5fb0", match: is("museums") },
   { id: "shopping", label: "Compras", sources: ["shopping"], color: "#b0506a", match: is("shopping") },
@@ -52,7 +54,7 @@ export const colorOf = (p: Place) => categoryById(categoryOf(p)).color;
 /** Tipos buscados por padrão em cada categoria do OpenStreetMap (a pessoa pode trocar). */
 export const defaultKinds: Record<"transport" | "services" | "shopping", ServiceKind[]> = {
   transport: [transportKinds[0], transportKinds[1], transportKinds[3]],
-  services: [serviceKinds[0], serviceKinds[3], serviceKinds[4]],
+  services: ["pharmacy", "supermarket", "convenience", "atm", "toilets"].map((id) => serviceKinds.find((k) => k.id === id)!),
   shopping: shoppingKinds,
 };
 

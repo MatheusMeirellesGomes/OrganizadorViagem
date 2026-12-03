@@ -215,6 +215,7 @@ export function osmCategory(tags: Record<string, string>): string {
   if (amenity === "ice_cream" || tag("shop") === "ice_cream") found.push("ice_cream");
   if (tag("shop") === "bakery") found.push("bakery");
   if (tag("shop") === "pastry" || tag("shop") === "confectionery") found.push("pastry");
+  if (["bar", "pub", "biergarten"].includes(amenity)) found.push("bar");
   return bestCategory(found) ?? found[found.length - 1] ?? "other";
 }
 
