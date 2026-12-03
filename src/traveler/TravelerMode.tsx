@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
@@ -7,30 +7,45 @@ import {
   ArrowLeft,
   ArrowUp,
   Bike,
-  CalendarClock,
+  Bookmark,
+  BookmarkCheck,
   BookmarkPlus,
+  CalendarClock,
+  Camera,
   Car,
   Check,
   ChevronDown,
   ChevronUp,
   Clock,
+  Coffee,
   Compass,
   ExternalLink,
   Footprints,
   Globe,
   Hotel,
   ImageOff,
+  Info,
+  Landmark,
+  LayoutGrid,
   Loader2,
   LocateFixed,
   MapPin,
   Navigation,
+  PanelLeftClose,
+  PanelLeftOpen,
   Phone,
   Plus,
+  RefreshCw,
   Route as RouteIcon,
   Search,
+  ShoppingBag,
+  SlidersHorizontal,
   Sparkles,
   Ticket,
   Train,
+  TramFront,
+  Trees,
+  UtensilsCrossed,
   X,
 } from "lucide-react";
 import { t as tr, tf, formatNumber, getLocale, useLanguage } from "../i18n";
@@ -41,7 +56,10 @@ import { verifiedPhoto } from "../explore/photos";
 import { suggest as suggestPlaces, geocodeAddress, type Suggestion as SearchHit } from "../explore/search";
 import { addToItinerary } from "../explore/trip";
 import { wikiLanguage } from "../catalog-service";
-import { accessibilityOf, addressOf, filterNearby, openNow, searchServices, serviceKinds, serviceLabel, transportKinds, walkMinutes, withDistance, type NearbyFilters, type ServiceKind } from "./nearby";
+import { nominatimEndpoint } from "../osm-places";
+import { accessibilityOf, addressOf, filterNearby, openNow, searchServices, serviceKinds, serviceLabel, shoppingKinds, transportKinds, walkMinutes, type NearbyFilters, type ServiceKind } from "./nearby";
+import { activeFilterCount, categoryById, categoryOf, clusterPoints, colorOf, defaultKinds, RADIUS_STEPS, radiusText, sortResults, travelerCategories, type CategoryId, type Sort, type Source } from "./categories";
+import { markerSvg, svgIcon } from "./markerIcons";
 import { planWalk, presets, removeStop, reorder, suggestNow, type Preset, type WalkPlan } from "./suggest";
 import { externalRoutes, travelRoute, type Mode, type TravelRoute } from "./routes";
 import { addWish, collections, defaultCollection, loadWishes, markVisited, removeWish, saveWishes, toSaved, visitedIds, type WishItem } from "./wishlist";
@@ -53,39 +71,77 @@ import "./traveler.css";
  * Modo Viajante: mapa com a posição ao vivo (só com o app aberto e com a sua
  * permissão), lugares perto, o que fazer agora, roteiro a pé e Quero Conhecer.
  * A posição nunca é salva nem enviada a ninguém; o GPS para ao sair daqui.
+ * No computador: painel à esquerda (pode ser recolhido) e mapa à direita.
+ * No celular: mapa na tela toda e painel inferior com três alturas.
  */
 
 type Fix = { lat: number; lng: number; accuracy?: number; heading?: number | null; manual?: boolean };
-type Group = "tourism" | "nature" | "food" | "transport" | "services";
 type Tab = "near" | "now" | "walk" | "wish";
-const NATURE = new Set(["park", "garden", "nature", "beach", "viewpoint", "mountain", "trail", "waterfall", "zoo", "aquarium", "theme_park", "nature_reserve", "peak", "cave_entrance"]);
-const groupColor: Record<Group, string> = { tourism: "#2f6b55", nature: "#3f8a4f", food: "#c7862f", transport: "#3e6fb0", services: "#8a5a86" };
-const RADII = [500, 1000, 2000, 5000];
+type SheetState = "peek" | "half" | "full";
+type OsmSource = "transport" | "services" | "shopping";
+const categoryIcons: Record<CategoryId, typeof Camera> = {
+  all: LayoutGrid,
+  attractions: Camera,
+  restaurants: UtensilsCrossed,
+  cafes: Coffee,
+  nature: Trees,
+  museums: Landmark,
+  shopping: ShoppingBag,
+  transport: TramFront,
+  services: Info,
+};
+const kindLists: Record<OsmSource, ServiceKind[]> = { transport: transportKinds, services: serviceKinds, shopping: shoppingKinds };
+const isOsm = (s: Source): s is OsmSource => s === "transport" || s === "services" || s === "shopping";
+const pointKey = (p: Point) => `${p.lat.toFixed(3)},${p.lng.toFixed(3)}`;
+
+function useWide() {
+  const query = "(min-width: 900px)";
+  const [wide, setWide] = useState(() => typeof matchMedia !== "undefined" && matchMedia(query).matches);
+  useEffect(() => {
+    const m = matchMedia(query);
+    const on = () => setWide(m.matches);
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return wide;
+}
 
 export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips: Trip[]; activeTrip?: Trip; onSaveTrip: (t: Trip) => Promise<boolean>; onClose: () => void }) {
   useLanguage();
   const lang = wikiLanguage(getLocale());
+  const wide = useWide();
   const mapEl = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const me = useRef<L.LayerGroup | null>(null);
   const pins = useRef<L.LayerGroup | null>(null);
   const line = useRef<L.LayerGroup | null>(null);
+  const area = useRef<L.LayerGroup | null>(null);
+  const listEl = useRef<HTMLUListElement>(null);
   const follow = useRef(true);
   const [fix, setFix] = useState<Fix>();
   const [gps, setGps] = useState<"asking" | "on" | "denied" | "unavailable" | "off">("asking");
   const [choosing, setChoosing] = useState(false);
   const [following, setFollowing] = useState(true);
-  const [sheet, setSheet] = useState<"peek" | "half" | "full">("half");
+  const [sheet, setSheet] = useState<SheetState>("half");
+  const [panelOpen, setPanelOpen] = useState(true);
   const [tab, setTab] = useState<Tab>("near");
-  const [group, setGroup] = useState<Group>("tourism");
-  const [kinds, setKinds] = useState<ServiceKind[]>([transportKinds[0], transportKinds[1], transportKinds[3]]);
+  const [category, setCategory] = useState<CategoryId>("all");
+  const [kinds, setKinds] = useState<Record<OsmSource, ServiceKind[]>>(defaultKinds);
   const [radius, setRadius] = useState(1000);
+  const [radiusDraft, setRadiusDraft] = useState(1000);
   const [filters, setFilters] = useState<NearbyFilters>({});
-  const [places, setPlaces] = useState<Record<Group, Place[]>>({ tourism: [], nature: [], food: [], transport: [], services: [] });
-  const [loadedAt, setLoadedAt] = useState<Partial<Record<Group, string>>>({});
+  const [sort, setSort] = useState<Sort>("near");
+  const [showFilters, setShowFilters] = useState(false);
+  const [places, setPlaces] = useState<Record<Source, Place[]>>({ attractions: [], food: [], transport: [], services: [], shopping: [] });
+  const [loadedFor, setLoadedFor] = useState<Partial<Record<Source, string>>>({});
+  const [searchAt, setSearchAt] = useState<Point>();
+  const [mapCenter, setMapCenter] = useState<Point>();
+  const [view, setView] = useState(0);
+  const [region, setRegion] = useState<string>();
   const [loading, setLoading] = useState<string>();
   const [error, setError] = useState<string>();
   const [selected, setSelected] = useState<Place>();
+  const [hovered, setHovered] = useState<string>();
   const [route, setRoute] = useState<TravelRoute>();
   const [routing, setRouting] = useState<Mode>();
   const [routeError, setRouteError] = useState<string>();
@@ -97,23 +153,33 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
   const [notice, setNotice] = useState<string>();
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [searching, setSearching] = useState(false);
   const searchAbort = useRef<AbortController | null>(null);
   const loadAbort = useRef<AbortController | null>(null);
   const visited = useMemo(() => visitedIds(wishes), [wishes]);
+  const wishedIds = useMemo(() => new Set(wishes.map((w) => w.place.id)), [wishes]);
   const origin: Point | undefined = fix ? { lat: fix.lat, lng: fix.lng } : undefined;
+  const center = searchAt ?? origin;
+  const cat = categoryById(category);
 
   // Mapa
   useEffect(() => {
     if (!mapEl.current) return;
     const m = L.map(mapEl.current, { zoomControl: false, attributionControl: true }).setView(activeTrip?.coordinates ? [activeTrip.coordinates.lat, activeTrip.coordinates.lng] : [-15.8, -47.9], activeTrip?.coordinates ? 13 : 4);
-    L.control.zoom({ position: "topright" }).addTo(m);
+    L.control.zoom({ position: "bottomright" }).addTo(m);
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(m);
+    area.current = L.layerGroup().addTo(m);
     me.current = L.layerGroup().addTo(m);
     line.current = L.layerGroup().addTo(m);
     pins.current = L.layerGroup().addTo(m);
     m.on("dragstart", () => {
       follow.current = false;
       setFollowing(false);
+    });
+    m.on("moveend zoomend", () => {
+      const c = m.getCenter();
+      setMapCenter({ lat: c.lat, lng: c.lng });
+      setView((v) => v + 1);
     });
     map.current = m;
     const o = new ResizeObserver(() => m.invalidateSize());
@@ -141,6 +207,39 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
     );
     return () => navigator.geolocation.clearWatch(id);
   }, []);
+  function refreshLocation() {
+    if (!("geolocation" in navigator)) return;
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        setGps("on");
+        follow.current = true;
+        setFollowing(true);
+        setFix({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy, heading: p.coords.heading });
+        setSearchAt(undefined);
+      },
+      (e) => setGps(e.code === e.PERMISSION_DENIED ? "denied" : "unavailable"),
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 },
+    );
+  }
+
+  // Cidade ou região atual (OpenStreetMap), só quando a posição muda bastante.
+  const regionAt = useRef<Point | undefined>(undefined);
+  useEffect(() => {
+    if (!origin || !nominatimEndpoint) return;
+    if (regionAt.current && distanceKm(regionAt.current, origin) < 3) return;
+    regionAt.current = origin;
+    const stop = new AbortController();
+    const params = new URLSearchParams({ format: "jsonv2", lat: origin.lat.toFixed(4), lon: origin.lng.toFixed(4), zoom: "10", "accept-language": lang });
+    fetch(`${nominatimEndpoint}/reverse?${params}`, { signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15000)]) })
+      .then((r) => (r.ok ? r.json() : undefined))
+      .then((j: { address?: Record<string, string> } | undefined) => {
+        const a = j?.address;
+        setRegion(a ? [a.city || a.town || a.village || a.municipality || a.county, a.state && !(a.city || a.town) ? a.state : undefined, a.country].filter(Boolean).join(", ") : "");
+      })
+      .catch(() => setRegion((r) => r ?? ""));
+    return () => stop.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [origin?.lat, origin?.lng, lang]);
 
   // Escolher a posição tocando no mapa (sem GPS ou por escolha).
   useEffect(() => {
@@ -149,6 +248,7 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
     const pick = (e: L.LeafletMouseEvent) => {
       if (!choosing && gps === "on") return;
       setFix({ lat: e.latlng.lat, lng: e.latlng.lng, manual: true });
+      setSearchAt(undefined);
       setChoosing(false);
     };
     m.on("click", pick);
@@ -172,68 +272,113 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
     L.circleMarker([fix.lat, fix.lng], { radius: 8, color: "#fff", weight: 3, fillColor: fix.manual ? "#7a5a36" : "#2f80ed", fillOpacity: 1, className: "traveler-me" })
       .bindTooltip(fix.manual ? tr("Local escolhido") : tr("Você está aqui"))
       .addTo(layer);
-    if (follow.current) m.setView([fix.lat, fix.lng], Math.max(m.getZoom(), 16), { animate: true });
+    if (follow.current) m.setView([fix.lat, fix.lng], Math.max(m.getZoom(), 15), { animate: true });
   }, [fix]);
 
-  // Busca de lugares para o grupo escolhido.
+  // Buscas: cada fonte é baixada uma vez por ponto + raio (+ tipos, no OpenStreetMap).
+  const keyFor = (s: Source, at: Point, r: number, k = kinds) => `${pointKey(at)}|${r}${isOsm(s) ? "|" + k[s].map((x) => x.id).join(",") : ""}`;
   const load = useCallback(
-    async (g: Group, at: Point, r = radius, k = kinds) => {
+    async (sources: Source[], at: Point, r: number, k = kinds, force = false) => {
+      const todo = sources.filter((s) => force || loadedFor[s] !== keyFor(s, at, r, k));
+      if (!todo.length) return;
       loadAbort.current?.abort();
       const stop = new AbortController();
       loadAbort.current = stop;
       setError(undefined);
-      setLoading(g === "food" ? tr("Procurando onde comer…") : g === "transport" || g === "services" ? tr("Consultando o OpenStreetMap…") : tr("Procurando lugares por perto…"));
       try {
-        let found: Place[];
-        if (g === "tourism" || g === "nature") {
-          const res = await searchAttractions(at, r, { lang, signal: stop.signal, storage: localStorage });
-          found = res.places;
-          const tourism = found.filter((p) => !NATURE.has(p.category));
-          const nature = found.filter((p) => NATURE.has(p.category));
-          setPlaces((old) => ({ ...old, tourism, nature }));
-          setLoadedAt((o) => ({ ...o, tourism: res.retrievedAt, nature: res.retrievedAt }));
-          return;
+        for (const s of todo) {
+          setLoading(s === "food" ? tr("Procurando onde comer…") : isOsm(s) ? tr("Consultando o OpenStreetMap…") : tr("Procurando lugares por perto…"));
+          let found: Place[];
+          if (s === "attractions") found = (await searchAttractions(at, r, { lang, signal: stop.signal, storage: localStorage })).places;
+          else if (s === "food") found = (await searchFood(at, r, [], { lang, signal: stop.signal, storage: localStorage })).places;
+          else found = await searchServices(at, r, k[s], { signal: stop.signal, language: lang });
+          if (stop.signal.aborted) return;
+          setPlaces((old) => ({ ...old, [s]: found }));
+          setLoadedFor((o) => ({ ...o, [s]: keyFor(s, at, r, k) }));
         }
-        if (g === "food") found = (await searchFood(at, r, [], { lang, signal: stop.signal, storage: localStorage })).places;
-        else found = await searchServices(at, r, g === "transport" ? k.filter((x) => transportKinds.includes(x)) : k.filter((x) => serviceKinds.includes(x)), { signal: stop.signal, language: lang });
-        setPlaces((old) => ({ ...old, [g]: found }));
-        setLoadedAt((o) => ({ ...o, [g]: new Date().toISOString() }));
       } catch (e) {
         if (!stop.signal.aborted) setError(e instanceof Error ? tr(e.message) : tr("Não foi possível buscar agora."));
       } finally {
         if (loadAbort.current === stop) setLoading(undefined);
       }
     },
-    [radius, kinds, lang],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [kinds, lang, loadedFor],
   );
-  // Primeira busca assim que houver posição.
-  const firstLoad = useRef(false);
+  // Busca automática: ao ter posição, ao trocar de categoria ou de raio (OpenStreetMap só ao tocar em Buscar).
   useEffect(() => {
-    if (origin && !firstLoad.current) {
-      firstLoad.current = true;
-      load("tourism", origin);
-    }
-  }, [origin, load]);
+    if (!center || tab !== "near") return;
+    const auto = cat.sources.filter((s) => !isOsm(s) || !loadedFor[s]);
+    if (auto.length) void load(auto, center, radius);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [center?.lat, center?.lng, category, radius, tab]);
 
-  const list = useMemo(() => {
-    if (!origin) return [];
-    return withDistance(filterNearby(places[group], filters, visited), origin).filter((x) => x.km * 1000 <= radius * 1.05);
-  }, [places, group, filters, visited, origin, radius]);
-
-  // Pinos no mapa.
+  // Raio: o seletor só busca depois que a pessoa para de mexer.
   useEffect(() => {
-    const layer = pins.current;
+    if (radiusDraft === radius) return;
+    const t = setTimeout(() => setRadius(radiusDraft), 600);
+    return () => clearTimeout(t);
+  }, [radiusDraft, radius]);
+
+  const results = useMemo(() => {
+    if (!center) return [];
+    const pool = cat.sources.flatMap((s) => places[s].map((place, rank) => ({ place, rank })));
+    const seen = new Set<string>();
+    const from = origin ?? center;
+    const inside = pool.filter(({ place }) => cat.match(place) && !seen.has(place.id) && (seen.add(place.id), true) && distanceKm(center, place.coordinates) * 1000 <= radius * 1.05);
+    const kept = new Set(filterNearby(inside.map((x) => x.place), filters, visited).map((p) => p.id));
+    return sortResults(
+      inside.filter((x) => kept.has(x.place.id)).map((x) => ({ ...x, km: distanceKm(from, x.place.coordinates) })),
+      sort,
+      getLocale(),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [places, category, filters, visited, center?.lat, center?.lng, origin?.lat, origin?.lng, radius, sort]);
+
+  // Área da busca no mapa (raio).
+  useEffect(() => {
+    const layer = area.current;
     if (!layer) return;
     layer.clearLayers();
-    const shown = tab === "walk" && plan ? plan.stops.map((s) => s.place) : tab === "wish" ? wishes.map((w) => w.place as Place).filter((p) => p.coordinates) : list.map((x) => x.place);
-    for (const p of shown.slice(0, 200)) {
-      const on = selected?.id === p.id;
-      L.circleMarker([p.coordinates.lat, p.coordinates.lng], { radius: on ? 10 : 7, color: "#fff", weight: 2, fillColor: groupColor[groupOf(p)], fillOpacity: 1, className: "traveler-pin" })
-        .bindTooltip(p.name)
-        .on("click", () => openPlace(p))
+    if (center && tab === "near" && !selected) L.circle([center.lat, center.lng], { radius: radiusDraft, color: "#2f6b55", weight: 1.5, dashArray: "6 6", fillColor: "#2f6b55", fillOpacity: 0.04, interactive: false }).addTo(layer);
+  }, [center?.lat, center?.lng, radiusDraft, tab, selected]);
+
+  // Marcadores, com ícone da categoria e agrupados quando ficam muito juntos.
+  useEffect(() => {
+    const layer = pins.current;
+    const m = map.current;
+    if (!layer || !m) return;
+    layer.clearLayers();
+    const shown =
+      tab === "walk" && plan ? plan.stops.map((s) => s.place) : tab === "wish" ? wishes.map((w) => w.place as Place).filter((p) => p.coordinates) : selected && !results.some((r) => r.place.id === selected.id) ? [...results.map((x) => x.place), selected] : results.map((x) => x.place);
+    const pin = (p: Place) => {
+      const on = selected?.id === p.id || hovered === p.id;
+      const c = categoryOf(p);
+      return L.marker([p.coordinates.lat, p.coordinates.lng], {
+        icon: L.divIcon({ className: "tv-pin-wrap", html: `<span class="tv-pin${on ? " is-on" : ""}" style="--c:${colorOf(p)}">${svgIcon(markerSvg[c], on ? 16 : 13)}</span>`, iconSize: on ? [38, 38] : [28, 28], iconAnchor: on ? [19, 19] : [14, 14] }),
+        title: p.name,
+        alt: p.name,
+        keyboard: true,
+        zIndexOffset: on ? 1000 : 0,
+      })
+        .on("click", () => openPlace(p, "map"))
         .addTo(layer);
-    }
-  }, [list, tab, plan, wishes, selected]);
+    };
+    const list = shown.slice(0, 300);
+    if (list.length > 25 && m.getZoom() < 16) {
+      const items = list.map((p) => ({ ...m.latLngToLayerPoint([p.coordinates.lat, p.coordinates.lng]), item: p }));
+      for (const c of clusterPoints(items)) {
+        if (c.items.length === 1 || c.items.some((p) => p.id === selected?.id)) c.items.forEach(pin);
+        else {
+          const ll = m.layerPointToLatLng([c.x, c.y]);
+          L.marker(ll, { icon: L.divIcon({ className: "tv-pin-wrap", html: `<span class="tv-cluster">${c.items.length}</span>`, iconSize: [36, 36] }), title: tf("{n} lugares", { n: c.items.length }), keyboard: true })
+            .on("click", () => m.fitBounds(L.latLngBounds(c.items.map((p) => [p.coordinates.lat, p.coordinates.lng] as [number, number])), { padding: [60, 60], maxZoom: 17 }))
+            .addTo(layer);
+        }
+      }
+    } else list.forEach(pin);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [results, tab, plan, wishes, selected, hovered, view]);
 
   // Linha do trajeto (rota calculada ou roteiro a pé em linha reta).
   useEffect(() => {
@@ -250,14 +395,22 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
     setFollowing(true);
     if (fix) map.current?.setView([fix.lat, fix.lng], Math.max(map.current.getZoom(), 16));
   }
-  function openPlace(p: Place) {
+  function openPlace(p: Place, from: "list" | "map" | "other" = "other") {
     setSelected(p);
     setRoute(undefined);
     setRouteError(undefined);
     follow.current = false;
     setFollowing(false);
     map.current?.setView([p.coordinates.lat, p.coordinates.lng], Math.max(map.current.getZoom(), 16));
-    if (sheet === "peek") setSheet("half");
+    if (!wide) setSheet(from === "map" ? "half" : "full");
+    if (!panelOpen) setPanelOpen(true);
+  }
+  function backToList() {
+    const id = selected?.id;
+    setSelected(undefined);
+    setRoute(undefined);
+    // Volta com o cartão do lugar à vista e destacado.
+    requestAnimationFrame(() => listEl.current?.querySelector<HTMLElement>(`[data-place="${CSS.escape(id ?? "")}"]`)?.scrollIntoView({ block: "nearest" }));
   }
   async function go(mode: Mode, p: Place) {
     if (!origin) return setRouteError(tr("Ative a localização ou escolha onde você está no mapa."));
@@ -288,19 +441,32 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
     saveWishes(next);
     setNotice(was ? tr("Marcação de visitado removida.") : tr("Marcado como visitado."));
   }
+  function chooseCategory(id: CategoryId) {
+    setCategory(id);
+    setSelected(undefined);
+  }
+  const osmSource = cat.sources.find(isOsm);
+  const areaMoved = !!(mapCenter && center && tab === "near" && distanceKm(mapCenter, center) * 1000 > Math.max(400, radius * 0.5));
+  const filterCount = activeFilterCount(filters);
 
   // Busca de destino
   useEffect(() => {
     searchAbort.current?.abort();
-    if (query.trim().length < 3) return setHits([]);
+    if (query.trim().length < 3) {
+      setSearching(false);
+      return setHits([]);
+    }
     const stop = new AbortController();
     searchAbort.current = stop;
+    setSearching(true);
     const t = setTimeout(async () => {
       try {
         const [named, addresses] = await Promise.all([suggestPlaces(query, lang, { signal: stop.signal }).catch(() => []), geocodeAddress(query, lang, { signal: stop.signal }).catch(() => [])]);
         if (!stop.signal.aborted) setHits([...named, ...addresses].slice(0, 8));
       } catch {
         /* sem sugestões */
+      } finally {
+        if (!stop.signal.aborted) setSearching(false);
       }
     }, 450);
     return () => clearTimeout(t);
@@ -317,29 +483,65 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
     return activity || booking ? { activity, booking } : undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTrip, tab]);
+  const pool = [...places.attractions, ...places.food];
   const nowSuggestions = useMemo(() => {
     if (!origin || !preset) return [];
-    const pool = [...places.tourism, ...places.nature, ...places.food];
     return suggestNow(pool, origin, preset, visited);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [origin, preset, places, visited]);
   const needsFood = preset?.id === "eat" && !places.food.length;
-  const pool = [...places.tourism, ...places.nature, ...places.food];
 
-  const sheetBody = selected ? (
+  const searchBox = (
+    <div className="traveler-search">
+      {searching ? <Loader2 size={16} className="spin" aria-hidden="true" /> : <Search size={16} aria-hidden="true" />}
+      <input
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder={tr("Buscar atração, restaurante ou endereço")}
+        aria-label={tr("Buscar atração, restaurante ou endereço")}
+        aria-busy={searching}
+      />
+      {query && (
+        <button className="icon-button" aria-label={tr("Limpar busca")} onClick={() => setQuery("")}>
+          <X size={16} />
+        </button>
+      )}
+      {!!hits.length && (
+        <ul className="traveler-hits">
+          {hits.map((h, i) => (
+            <li key={i}>
+              <button
+                onClick={() => {
+                  setQuery("");
+                  setHits([]);
+                  if (!h.point) return;
+                  const p: Place = { id: "busca:" + h.point.lat.toFixed(5) + "," + h.point.lng.toFixed(5), name: h.name, coordinates: h.point, category: "other", address: h.context ?? "", city: "", country: "", source: "", retrievedAt: new Date().toISOString(), tags: {} };
+                  openPlace(p);
+                }}
+              >
+                <b>{h.name}</b>
+                {h.context && <small>{h.context}</small>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+
+  const details = selected && (
     <PlaceDetails
       place={selected}
       origin={origin}
       visited={visited.has(selected.id)}
-      wished={wishes.some((w) => w.place.id === selected.id)}
+      wished={wishedIds.has(selected.id)}
       collections={collections(wishes).map((c) => c.name)}
       route={route}
       routing={routing}
       routeError={routeError}
       trips={trips}
-      onBack={() => {
-        setSelected(undefined);
-        setRoute(undefined);
-      }}
+      onBack={backToList}
       onRoute={(m) => go(m, selected)}
       onWish={(c) => saveWish(selected, c)}
       onVisited={() => toggleVisited(selected)}
@@ -352,277 +554,395 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
         }
       }}
     />
-  ) : (
-    <>
-      <div className="traveler-tabs" role="tablist" aria-label={tr("Modo Viajante")}>
-        {(
-          [
-            ["near", "Perto de mim", MapPin],
-            ["now", "O que fazer agora?", Sparkles],
-            ["walk", "Roteiro a pé", RouteIcon],
-            ["wish", "Quero conhecer", BookmarkPlus],
-          ] as const
-        ).map(([id, label, Icon]) => (
-          <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "is-on" : ""} onClick={() => setTab(id)}>
-            <Icon size={15} aria-hidden="true" /> {tr(label)}
-          </button>
-        ))}
-      </div>
+  );
 
-      {tab === "near" && (
-        <div className="traveler-pane">
-          {todayInfo && (
-            <div className="traveler-today" aria-label={tr("Hoje na viagem")}>
-              {todayInfo.activity && (
-                <div>
-                  <CalendarClock size={16} aria-hidden="true" />
-                  <span>
-                    <small>{tr("Próxima atividade")}</small>
-                    <b>
-                      {todayInfo.activity.title}
-                      {/^\d{2}:\d{2}$/.test(todayInfo.activity.time) ? ` · ${todayInfo.activity.time}` : ""}
-                    </b>
-                  </span>
-                  {todayInfo.activity.coordinates && validPoint(todayInfo.activity.coordinates) && (
-                    <button className="secondary small" onClick={() => openPlace(activityPlace(todayInfo.activity!))}>
-                      {tr("Como chegar")}
-                    </button>
-                  )}
-                </div>
-              )}
-              {todayInfo.booking && (
-                <div>
-                  <Ticket size={16} aria-hidden="true" />
-                  <span>
-                    <small>{tr("Próxima reserva")}</small>
-                    <b>
-                      {todayInfo.booking.title}
-                      {todayInfo.booking.date ? ` · ${new Date(todayInfo.booking.date + "T12:00:00Z").toLocaleDateString(getLocale(), { day: "numeric", month: "short", timeZone: "UTC" })}` : ""}
-                      {todayInfo.booking.time ? ` ${todayInfo.booking.time}` : ""}
-                    </b>
-                  </span>
-                </div>
-              )}
-            </div>
+  const tabs = (
+    <div className="traveler-tabs" role="tablist" aria-label={tr("Modo Viajante")}>
+      {(
+        [
+          ["near", "Perto de mim", MapPin],
+          ["now", "O que fazer agora?", Sparkles],
+          ["walk", "Roteiro a pé", RouteIcon],
+          ["wish", "Quero conhecer", BookmarkPlus],
+        ] as const
+      ).map(([id, label, Icon]) => (
+        <button
+          key={id}
+          role="tab"
+          aria-selected={tab === id}
+          className={tab === id ? "is-on" : ""}
+          onClick={() => {
+            setTab(id);
+            setSelected(undefined);
+          }}
+        >
+          <Icon size={15} aria-hidden="true" /> {tr(label)}
+        </button>
+      ))}
+    </div>
+  );
+
+  const today = todayInfo && (
+    <div className="traveler-today" aria-label={tr("Hoje na viagem")}>
+      {todayInfo.activity && (
+        <div>
+          <CalendarClock size={16} aria-hidden="true" />
+          <span>
+            <small>{tr("Próxima atividade")}</small>
+            <b>
+              {todayInfo.activity.title}
+              {/^\d{2}:\d{2}$/.test(todayInfo.activity.time) ? ` · ${todayInfo.activity.time}` : ""}
+            </b>
+          </span>
+          {todayInfo.activity.coordinates && validPoint(todayInfo.activity.coordinates) && (
+            <button className="secondary small" onClick={() => openPlace(activityPlace(todayInfo.activity!))}>
+              {tr("Como chegar")}
+            </button>
           )}
-          {(stay || activeTrip) && origin && (
-            <div className="traveler-context">
-              {stay?.coordinates && (
-                <button className="secondary small" onClick={() => openPlace(stayPlace(stay))}>
-                  <Hotel size={15} /> {tr("Voltar para minha hospedagem")}
-                </button>
-              )}
-            </div>
-          )}
-          <div className="traveler-groups" role="group" aria-label={tr("Tipo de lugar")}>
+        </div>
+      )}
+      {todayInfo.booking && (
+        <div>
+          <Ticket size={16} aria-hidden="true" />
+          <span>
+            <small>{tr("Próxima reserva")}</small>
+            <b>
+              {todayInfo.booking.title}
+              {todayInfo.booking.date ? ` · ${new Date(todayInfo.booking.date + "T12:00:00Z").toLocaleDateString(getLocale(), { day: "numeric", month: "short", timeZone: "UTC" })}` : ""}
+              {todayInfo.booking.time ? ` ${todayInfo.booking.time}` : ""}
+            </b>
+          </span>
+        </div>
+      )}
+      {stay?.coordinates && (
+        <div>
+          <Hotel size={16} aria-hidden="true" />
+          <span>
+            <small>{tr("Hospedagem")}</small>
+            <b>{stay.name}</b>
+          </span>
+          <button className="secondary small" onClick={() => openPlace(stayPlace(stay))}>
+            {tr("Voltar")}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  const radiusIndex = Math.max(0, RADIUS_STEPS.findIndex((r) => r >= radiusDraft));
+  const nearControls = (
+    <div className="traveler-controls">
+      <div className="traveler-cats" role="group" aria-label={tr("Categorias")}>
+        {travelerCategories.map((c) => {
+          const Icon = categoryIcons[c.id];
+          return (
+            <button key={c.id} aria-pressed={category === c.id} className={"tv-cat" + (category === c.id ? " is-on" : "")} style={{ ["--c" as string]: c.color }} onClick={() => chooseCategory(c.id)}>
+              <Icon size={15} aria-hidden="true" /> {tr(c.label)}
+            </button>
+          );
+        })}
+      </div>
+      {osmSource && (
+        <div className="traveler-kinds" role="group" aria-label={tr("O que procurar")}>
+          {kindLists[osmSource].map((k) => {
+            const on = kinds[osmSource].includes(k);
+            return (
+              <button key={k.id} aria-pressed={on} className={"chip small" + (on ? " is-on" : "")} onClick={() => setKinds({ ...kinds, [osmSource]: on ? kinds[osmSource].filter((x) => x !== k) : [...kinds[osmSource], k] })}>
+                {tr(k.label)}
+              </button>
+            );
+          })}
+          <button className="primary small" disabled={!center || !kinds[osmSource].length || !!loading} onClick={() => center && load([osmSource], center, radius, kinds, true)}>
+            <Search size={14} /> {tr("Buscar")}
+          </button>
+        </div>
+      )}
+      <div className="traveler-quick" role="group" aria-label={tr("Filtros")}>
+        <button aria-pressed={!!filters.openNow} className={"chip small" + (filters.openNow ? " is-on" : "")} onClick={() => setFilters({ ...filters, openNow: !filters.openNow })}>
+          <Clock size={14} aria-hidden="true" /> {tr("Aberto agora")}
+        </button>
+        <button aria-pressed={!!filters.free} className={"chip small" + (filters.free ? " is-on" : "")} onClick={() => setFilters({ ...filters, free: !filters.free, paid: false })}>
+          {tr("Gratuito")}
+        </button>
+        <button aria-expanded={showFilters} className={"chip small" + (showFilters ? " is-on" : "")} onClick={() => setShowFilters(!showFilters)}>
+          {tf("Até {r}", { r: radiusText(radiusDraft) })}
+        </button>
+        <button aria-expanded={showFilters} aria-controls="tv-filters" className={"chip small tv-filter-btn" + (filterCount ? " has-count" : "")} onClick={() => setShowFilters(!showFilters)}>
+          <SlidersHorizontal size={14} aria-hidden="true" /> {tr("Filtros")}
+          {filterCount > 0 && <span className="tv-count">{filterCount}</span>}
+        </button>
+      </div>
+      {showFilters && (
+        <div className="traveler-filter-panel" id="tv-filters">
+          <label className="tv-radius">
+            <span>
+              {tr("Buscar em até")} <b>{radiusText(radiusDraft)}</b>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={RADIUS_STEPS.length - 1}
+              step={1}
+              value={radiusIndex}
+              onChange={(e) => setRadiusDraft(RADIUS_STEPS[Number(e.target.value)])}
+              aria-valuetext={radiusText(radiusDraft)}
+            />
+            <span className="tv-radius-scale" aria-hidden="true">
+              {RADIUS_STEPS.map((r) => (
+                <small key={r}>{radiusText(r)}</small>
+              ))}
+            </span>
+          </label>
+          <fieldset className="tv-seg">
+            <legend>{tr("Preço")}</legend>
             {(
               [
-                ["tourism", "Turismo e cultura"],
-                ["nature", "Natureza e lazer"],
-                ["food", "Comer"],
-                ["transport", "Transporte"],
-                ["services", "Serviços"],
+                ["all", "Todos"],
+                ["free", "Gratuitos"],
+                ["paid", "Pagos"],
               ] as const
-            ).map(([g, label]) => (
-              <button
-                key={g}
-                aria-pressed={group === g}
-                className={"chip" + (group === g ? " is-on" : "")}
-                onClick={() => {
-                  setGroup(g);
-                  const k = g === "transport" ? [transportKinds[0], transportKinds[1], transportKinds[3]] : g === "services" ? [serviceKinds[0], serviceKinds[3], serviceKinds[4]] : kinds;
-                  setKinds(k);
-                  if (origin && !loadedAt[g]) load(g, origin, radius, k);
-                }}
-              >
-                <span className="traveler-dot" style={{ background: groupColor[g] }} aria-hidden="true" /> {tr(label)}
-              </button>
-            ))}
-          </div>
-          {(group === "transport" || group === "services") && (
-            <div className="traveler-kinds" role="group" aria-label={tr("O que procurar")}>
-              {(group === "transport" ? transportKinds : serviceKinds).map((k) => {
-                const on = kinds.includes(k);
-                return (
-                  <button key={k.id} aria-pressed={on} className={"chip small" + (on ? " is-on" : "")} onClick={() => setKinds(on ? kinds.filter((x) => x !== k) : [...kinds, k])}>
-                    {tr(k.label)}
-                  </button>
-                );
-              })}
-              <button className="primary small" disabled={!origin || !kinds.length || !!loading} onClick={() => origin && load(group, origin, radius, kinds)}>
-                <Search size={14} /> {tr("Buscar")}
-              </button>
-            </div>
-          )}
-          <div className="traveler-filters">
-            <label>
-              {tr("Raio")}
-              <select
-                value={radius}
-                onChange={(e) => {
-                  const r = Number(e.target.value);
-                  setRadius(r);
-                  if (origin && group !== "transport" && group !== "services") load(group, origin, r);
-                }}
-              >
-                {RADII.map((r) => (
-                  <option key={r} value={r}>
-                    {r < 1000 ? `${r} m` : `${r / 1000} km`}
-                  </option>
-                ))}
-              </select>
-            </label>
+            ).map(([k, label]) => {
+              const on = k === "all" ? !filters.free && !filters.paid : !!filters[k];
+              return (
+                <button key={k} type="button" aria-pressed={on} className={on ? "is-on" : ""} onClick={() => setFilters({ ...filters, free: k === "free", paid: k === "paid" })}>
+                  {tr(label)}
+                </button>
+              );
+            })}
+          </fieldset>
+          <div className="tv-toggles">
             {(
               [
-                ["openNow", "Aberto agora"],
-                ["free", "Gratuito"],
-                ["accessible", "Acessível"],
-                ["notVisited", "Não visitados"],
+                ["openNow", "Aberto agora (com horário registrado)"],
+                ["accessible", "Acessível para cadeira de rodas"],
+                ["notVisited", "Esconder os que já visitei"],
               ] as const
             ).map(([k, label]) => (
-              <button key={k} aria-pressed={!!filters[k]} className={"chip small" + (filters[k] ? " is-on" : "")} onClick={() => setFilters({ ...filters, [k]: !filters[k] })}>
-                {tr(label)}
-              </button>
+              <label key={k} className="check">
+                <input type="checkbox" checked={!!filters[k]} onChange={(e) => setFilters({ ...filters, [k]: e.target.checked })} /> {tr(label)}
+              </label>
             ))}
           </div>
-          {!origin ? (
-            <p className="traveler-empty">{tr("Aguardando sua localização. Você também pode tocar no mapa para escolher onde está.")}</p>
-          ) : loading ? (
-            <p className="traveler-empty" role="status">
-              <Loader2 size={16} className="spin" /> {loading}
-            </p>
-          ) : error ? (
-            <div className="traveler-empty" role="alert">
-              <p>{error}</p>
-              <button className="secondary small" onClick={() => load(group, origin, radius, kinds)}>
-                {tr("Tentar de novo")}
-              </button>
-            </div>
-          ) : !list.length ? (
-            <p className="traveler-empty">
-              {loadedAt[group] ? tr("Nada encontrado com esses filtros neste raio. Aumente o raio ou tire um filtro.") : group === "transport" || group === "services" ? tr("Escolha o que procurar e toque em Buscar.") : tr("Toque num tipo de lugar para buscar.")}
-            </p>
-          ) : (
-            <ul className="traveler-list">
-              {list.slice(0, 80).map(({ place: p, km }) => (
-                <PlaceRow key={p.id} place={p} km={km} visited={visited.has(p.id)} onOpen={() => openPlace(p)} />
-              ))}
-            </ul>
-          )}
-          <p className="traveler-source">
-            {tr("Dados: OpenStreetMap, Wikidata e Wikipédia. Horários, preços e acessibilidade só aparecem quando registrados.")}
-          </p>
-        </div>
-      )}
-
-      {tab === "now" && (
-        <div className="traveler-pane">
-          <div className="traveler-groups" role="group" aria-label={tr("O que você quer agora?")}>
-            {presets.map((p) => (
-              <button
-                key={p.id}
-                aria-pressed={preset?.id === p.id}
-                className={"chip" + (preset?.id === p.id ? " is-on" : "")}
-                onClick={() => {
-                  setPreset(p);
-                  if (origin && p.id === "eat" && !loadedAt.food) load("food", origin);
-                  else if (origin && !loadedAt.tourism) load("tourism", origin);
-                }}
-              >
-                {tr(p.label)}
-              </button>
-            ))}
-          </div>
-          {!preset ? (
-            <p className="traveler-empty">{tr("Escolha uma opção. As sugestões usam a distância a pé, o horário registrado e o que você já visitou.")}</p>
-          ) : loading ? (
-            <p className="traveler-empty" role="status">
-              <Loader2 size={16} className="spin" /> {loading}
-            </p>
-          ) : !nowSuggestions.length ? (
-            <p className="traveler-empty">{needsFood ? tr("Buscando lugares para comer…") : tr("Nenhuma sugestão cabe nessa opção aqui perto. Tente outra ou aumente o raio em Perto de mim.")}</p>
-          ) : (
-            <ul className="traveler-list">
-              {nowSuggestions.map((s) => (
-                <PlaceRow key={s.place.id} place={s.place} km={s.km} visited={false} extra={[...s.why.map((w) => tr(w)), tf("~{min} min de visita", { min: s.visit })]} onOpen={() => openPlace(s.place)} />
-              ))}
-            </ul>
-          )}
-          <p className="traveler-source">{tr("Tempos de caminhada e de visita são estimativas.")}</p>
-        </div>
-      )}
-
-      {tab === "walk" && (
-        <div className="traveler-pane">
-          <div className="traveler-filters">
-            <label>
-              {tr("Tempo disponível")}
-              <select value={walkTime} onChange={(e) => setWalkTime(Number(e.target.value))}>
-                {[60, 120, 180, 240, 360].map((m) => (
-                  <option key={m} value={m}>
-                    {tf("{h} h", { h: m / 60 })}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={endWithFood} onChange={(e) => setEndWithFood(e.target.checked)} /> {tr("Terminar num café ou restaurante")}
-            </label>
-            <button
-              className="primary small"
-              disabled={!origin || !!loading}
-              onClick={async () => {
-                if (!origin) return;
-                if (!loadedAt.tourism) await load("tourism", origin);
-                if (endWithFood && !loadedAt.food) await load("food", origin);
-                setPlan(undefined);
-                setTab("walk");
-              }}
-            >
-              <Sparkles size={14} /> {tr("Montar roteiro")}
+          <label className="tv-sort">
+            {tr("Ordenar por")}
+            <select value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+              <option value="near">{tr("Mais próximos")}</option>
+              <option value="relevance">{tr("Relevância")}</option>
+              <option value="name">{tr("Ordem alfabética")}</option>
+            </select>
+          </label>
+          <div className="tv-filter-actions">
+            <button className="text-button small" disabled={!filterCount && radiusDraft === 1000 && sort === "near"} onClick={() => { setFilters({}); setRadiusDraft(1000); setSort("near"); }}>
+              {tr("Limpar filtros")}
+            </button>
+            <button className="secondary small" onClick={() => setShowFilters(false)}>
+              {tr("Pronto")}
             </button>
           </div>
-          <WalkPlanView
-            origin={origin}
-            pool={pool}
-            minutes={walkTime}
-            endWithFood={endWithFood}
-            visited={visited}
-            plan={plan}
-            setPlan={setPlan}
-            loading={!!loading}
-            trips={trips}
-            onOpen={openPlace}
-            onSaveCollection={(name) => {
-              let next = wishes;
-              for (const s of plan?.stops ?? []) next = addWish(next, toSaved(s.place), name).list;
-              setWishes(next);
-              saveWishes(next);
-              setNotice(tf("Roteiro salvo em {name}.", { name }));
-            }}
-            onAddToTrip={async (trip, day) => {
-              let next = trip;
-              let added = 0;
-              for (const s of plan?.stops ?? []) {
-                try {
-                  next = addToItinerary(next, toSaved(s.place), { day });
-                  added++;
-                } catch {
-                  /* já estava no roteiro */
-                }
-              }
-              if (added && (await onSaveTrip(next))) setNotice(tf("{count} lugares adicionados ao dia {day} de {trip}.", { count: added, day, trip: trip.title }));
-              else if (!added) setNotice(tr("Esses lugares já estavam no roteiro."));
-            }}
-          />
         </div>
       )}
+      <div className="traveler-results-head">
+        <p role="status">
+          {loading ? (
+            <>
+              <Loader2 size={14} className="spin" aria-hidden="true" /> {loading}
+            </>
+          ) : (
+            <>
+              <b>{results.length === 1 ? tr("1 lugar") : tf("{n} lugares", { n: results.length })}</b> · {tr(cat.label)}
+            </>
+          )}
+        </p>
+        <select value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label={tr("Ordenar por")}>
+          <option value="near">{tr("Mais próximos")}</option>
+          <option value="relevance">{tr("Relevância")}</option>
+          <option value="name">{tr("Ordem alfabética")}</option>
+        </select>
+      </div>
+      {areaMoved && (
+        <button
+          className="secondary small tv-area"
+          onClick={() => {
+            if (!mapCenter) return;
+            setSearchAt(mapCenter);
+            void load(cat.sources, mapCenter, radius, kinds, true);
+          }}
+        >
+          <Search size={14} /> {tr("Buscar nesta área do mapa")}
+        </button>
+      )}
+    </div>
+  );
 
-      {tab === "wish" && (
+  const nearList = !center ? (
+    <p className="traveler-empty">{tr("Aguardando sua localização. Você também pode tocar no mapa para escolher onde está.")}</p>
+  ) : error ? (
+    <div className="traveler-empty" role="alert">
+      <p>{error}</p>
+      <button className="secondary small" onClick={() => load(cat.sources, center, radius, kinds, true)}>
+        {tr("Tentar de novo")}
+      </button>
+    </div>
+  ) : !results.length && !loading ? (
+    <p className="traveler-empty">
+      {cat.sources.every((s) => loadedFor[s]) ? tr("Nada encontrado com esses filtros neste raio. Aumente o raio ou tire um filtro.") : osmSource ? tr("Escolha o que procurar e toque em Buscar.") : tr("Procurando lugares por perto…")}
+    </p>
+  ) : (
+    <ul className="traveler-cards" ref={listEl}>
+      {results.slice(0, 120).map(({ place: p, km }) => (
+        <PlaceCard
+          key={p.id}
+          place={p}
+          km={km}
+          visited={visited.has(p.id)}
+          saved={wishedIds.has(p.id)}
+          active={hovered === p.id}
+          onOpen={() => openPlace(p, "list")}
+          onHover={(on) => setHovered(on ? p.id : undefined)}
+          onRoute={() => {
+            openPlace(p, "list");
+            void go("foot", p);
+          }}
+          onSave={() => saveWish(p)}
+        />
+      ))}
+    </ul>
+  );
+
+  let body: React.ReactNode;
+  if (selected) body = <div className="traveler-scroll">{details}</div>;
+  else if (tab === "near")
+    body = (
+      <div className="traveler-near">
+        {nearControls}
+        <div className="traveler-scroll traveler-results">
+          {today}
+          {nearList}
+          <p className="traveler-source">{tr("Dados: OpenStreetMap, Wikidata e Wikipédia. Horários, preços e acessibilidade só aparecem quando registrados. Avaliações não são exibidas porque essas fontes não as têm.")}</p>
+        </div>
+      </div>
+    );
+  else if (tab === "now")
+    body = (
+      <div className="traveler-scroll traveler-pane">
+        <div className="traveler-groups" role="group" aria-label={tr("O que você quer agora?")}>
+          {presets.map((p) => (
+            <button
+              key={p.id}
+              aria-pressed={preset?.id === p.id}
+              className={"chip" + (preset?.id === p.id ? " is-on" : "")}
+              onClick={() => {
+                setPreset(p);
+                if (origin) void load(p.id === "eat" ? ["food"] : ["attractions"], origin, radius);
+              }}
+            >
+              {tr(p.label)}
+            </button>
+          ))}
+        </div>
+        {!preset ? (
+          <p className="traveler-empty">{tr("Escolha uma opção. As sugestões usam a distância a pé, o horário registrado e o que você já visitou.")}</p>
+        ) : loading ? (
+          <p className="traveler-empty" role="status">
+            <Loader2 size={16} className="spin" /> {loading}
+          </p>
+        ) : !nowSuggestions.length ? (
+          <p className="traveler-empty">{needsFood ? tr("Buscando lugares para comer…") : tr("Nenhuma sugestão cabe nessa opção aqui perto. Tente outra ou aumente o raio em Perto de mim.")}</p>
+        ) : (
+          <ul className="traveler-cards">
+            {nowSuggestions.map((s) => (
+              <PlaceCard
+                key={s.place.id}
+                place={s.place}
+                km={s.km}
+                visited={false}
+                saved={wishedIds.has(s.place.id)}
+                extra={[...s.why.map((w) => tr(w)), tf("~{min} min de visita", { min: s.visit })]}
+                onOpen={() => openPlace(s.place, "list")}
+                onHover={(on) => setHovered(on ? s.place.id : undefined)}
+                onRoute={() => {
+                  openPlace(s.place, "list");
+                  void go("foot", s.place);
+                }}
+                onSave={() => saveWish(s.place)}
+              />
+            ))}
+          </ul>
+        )}
+        <p className="traveler-source">{tr("Tempos de caminhada e de visita são estimativas.")}</p>
+      </div>
+    );
+  else if (tab === "walk")
+    body = (
+      <div className="traveler-scroll traveler-pane">
+        <div className="traveler-filters">
+          <label>
+            {tr("Tempo disponível")}
+            <select value={walkTime} onChange={(e) => setWalkTime(Number(e.target.value))}>
+              {[60, 120, 180, 240, 360].map((m) => (
+                <option key={m} value={m}>
+                  {tf("{h} h", { h: m / 60 })}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={endWithFood} onChange={(e) => setEndWithFood(e.target.checked)} /> {tr("Terminar num café ou restaurante")}
+          </label>
+          <button
+            className="primary small"
+            disabled={!origin || !!loading}
+            onClick={async () => {
+              if (!origin) return;
+              await load(endWithFood ? ["attractions", "food"] : ["attractions"], origin, radius);
+              setPlan(undefined);
+            }}
+          >
+            <Sparkles size={14} /> {tr("Montar roteiro")}
+          </button>
+        </div>
+        <WalkPlanView
+          origin={origin}
+          pool={pool}
+          minutes={walkTime}
+          endWithFood={endWithFood}
+          visited={visited}
+          plan={plan}
+          setPlan={setPlan}
+          loading={!!loading}
+          trips={trips}
+          onOpen={(p) => openPlace(p, "list")}
+          onSaveCollection={(name) => {
+            let next = wishes;
+            for (const s of plan?.stops ?? []) next = addWish(next, toSaved(s.place), name).list;
+            setWishes(next);
+            saveWishes(next);
+            setNotice(tf("Roteiro salvo em {name}.", { name }));
+          }}
+          onAddToTrip={async (trip, day) => {
+            let next = trip;
+            let added = 0;
+            for (const s of plan?.stops ?? []) {
+              try {
+                next = addToItinerary(next, toSaved(s.place), { day });
+                added++;
+              } catch {
+                /* já estava no roteiro */
+              }
+            }
+            if (added && (await onSaveTrip(next))) setNotice(tf("{count} lugares adicionados ao dia {day} de {trip}.", { count: added, day, trip: trip.title }));
+            else if (!added) setNotice(tr("Esses lugares já estavam no roteiro."));
+          }}
+        />
+      </div>
+    );
+  else
+    body = (
+      <div className="traveler-scroll">
         <WishList
           wishes={wishes}
           origin={origin}
-          onOpen={(p) => openPlace(p)}
+          onOpen={(p) => openPlace(p, "list")}
           onRemove={(id, c) => {
             const next = removeWish(wishes, id, c);
             setWishes(next);
@@ -634,55 +954,97 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
             saveWishes(next);
           }}
         />
-      )}
-    </>
+      </div>
+    );
+
+  const noticeBar = notice && (
+    <p className="traveler-notice" role="status">
+      <Check size={14} /> {notice}
+      <button className="icon-button" aria-label={tr("Fechar aviso")} onClick={() => setNotice(undefined)}>
+        <X size={14} />
+      </button>
+    </p>
   );
+  const summary = selected ? selected.name : tab === "near" ? (loading ? loading : `${results.length === 1 ? tr("1 lugar") : tf("{n} lugares", { n: results.length })} · ${tr(cat.label)}`) : tr(tab === "now" ? "O que fazer agora?" : tab === "walk" ? "Roteiro a pé" : "Quero conhecer");
+
+  // Painel do celular: arrastar a alça muda a altura (recolhido, meio, cheio).
+  const drag = useRef<{ y: number; h: number } | null>(null);
+  const sheetEl = useRef<HTMLElement>(null);
+  const [dragH, setDragH] = useState<number>();
+  const onHandleDown = (e: ReactPointerEvent) => {
+    if (!sheetEl.current) return;
+    drag.current = { y: e.clientY, h: sheetEl.current.getBoundingClientRect().height };
+    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+  };
+  const onHandleMove = (e: ReactPointerEvent) => {
+    if (!drag.current) return;
+    const h = Math.min(innerHeight - 70, Math.max(120, drag.current.h - (e.clientY - drag.current.y)));
+    if (Math.abs(e.clientY - drag.current.y) > 6) setDragH(h);
+  };
+  const onHandleUp = () => {
+    const d = drag.current;
+    drag.current = null;
+    if (dragH === undefined) {
+      if (d) setSheet(sheet === "peek" ? "half" : sheet === "half" ? "full" : "peek");
+      return;
+    }
+    const snaps: [SheetState, number][] = [
+      ["peek", 150],
+      ["half", innerHeight * 0.52],
+      ["full", innerHeight - 76],
+    ];
+    setSheet(snaps.reduce((best, s) => (Math.abs(s[1] - dragH) < Math.abs(best[1] - dragH) ? s : best))[0]);
+    setDragH(undefined);
+  };
+
+  const status = <GpsStatus gps={gps} fix={fix} choosing={choosing} />;
 
   return (
-    <div className="traveler" role="dialog" aria-modal="true" aria-label={tr("Modo Viajante")}>
+    <div className={"traveler" + (wide && !panelOpen ? " is-collapsed" : "")} role="dialog" aria-modal="true" aria-label={tr("Modo Viajante")}>
       <div ref={mapEl} className="traveler-map" aria-label={tr("Mapa")} />
-      <header className="traveler-top">
-        <button className="traveler-exit" onClick={onClose}>
-          <ArrowLeft size={18} /> <span>{tr("Encerrar")}</span>
-        </button>
-        <div className="traveler-search">
-          <Search size={16} aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={tr("Buscar destino ou endereço")}
-            aria-label={tr("Buscar destino ou endereço")}
-          />
-          {query && (
-            <button className="icon-button" aria-label={tr("Limpar busca")} onClick={() => setQuery("")}>
-              <X size={16} />
+
+      {wide ? (
+        <aside className="traveler-panel" aria-label={tr("Lugares e ações")} hidden={!panelOpen}>
+          <header className="traveler-head">
+            <div>
+              <h2>{tr("Modo Viajante")}</h2>
+              {(region || (region === undefined && origin)) && (
+                <p className="traveler-region">
+                  <MapPin size={13} aria-hidden="true" /> {region || tr("Localizando a cidade…")}
+                </p>
+              )}
+            </div>
+            <button className="icon-button" aria-label={tr("Atualizar localização")} title={tr("Atualizar localização")} onClick={refreshLocation}>
+              <RefreshCw size={17} />
             </button>
-          )}
-          {!!hits.length && (
-            <ul className="traveler-hits">
-              {hits.map((h, i) => (
-                <li key={i}>
-                  <button
-                    onClick={() => {
-                      setQuery("");
-                      setHits([]);
-                      if (!h.point) return;
-                      const p: Place = { id: "busca:" + h.point.lat.toFixed(5) + "," + h.point.lng.toFixed(5), name: h.name, coordinates: h.point, category: "other", address: h.context ?? "", city: "", country: "", source: "", retrievedAt: new Date().toISOString(), tags: {} };
-                      openPlace(p);
-                    }}
-                  >
-                    <b>{h.name}</b>
-                    {h.context && <small>{h.context}</small>}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+            <button className="icon-button" aria-label={tr("Recolher painel")} title={tr("Recolher painel")} onClick={() => setPanelOpen(false)}>
+              <PanelLeftClose size={18} />
+            </button>
+            <button className="traveler-exit" onClick={onClose}>
+              <X size={16} /> <span>{tr("Encerrar")}</span>
+            </button>
+          </header>
+          {status}
+          {searchBox}
+          {tabs}
+          {noticeBar}
+          <div className="traveler-body">{body}</div>
+        </aside>
+      ) : (
+        <div className="traveler-top">
+          <button className="traveler-exit" onClick={onClose} aria-label={tr("Encerrar")}>
+            <ArrowLeft size={18} /> <span>{tr("Encerrar")}</span>
+          </button>
+          {searchBox}
         </div>
-      </header>
+      )}
 
       <div className="traveler-fabs">
+        {wide && !panelOpen && (
+          <button className="traveler-fab" aria-label={tr("Mostrar painel")} title={tr("Mostrar painel")} onClick={() => setPanelOpen(true)}>
+            <PanelLeftOpen size={20} />
+          </button>
+        )}
         <button className={"traveler-fab" + (following && gps === "on" ? " is-on" : "")} aria-label={tr("Minha localização")} title={tr("Minha localização")} onClick={recenter} disabled={!fix}>
           {following && gps === "on" ? <Navigation size={20} /> : <LocateFixed size={20} />}
         </button>
@@ -691,31 +1053,37 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
         </button>
       </div>
 
-      <section className={"traveler-sheet is-" + sheet} aria-label={tr("Lugares e ações")}>
-        <button className="traveler-handle" aria-label={sheet === "full" ? tr("Recolher painel") : tr("Expandir painel")} onClick={() => setSheet(sheet === "peek" ? "half" : sheet === "half" ? "full" : "peek")}>
-          <span aria-hidden="true" />
-          {sheet === "full" ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
-        </button>
-        <GpsStatus gps={gps} fix={fix} choosing={choosing} />
-        {notice && (
-          <p className="traveler-notice" role="status">
-            <Check size={14} /> {notice}
-            <button className="icon-button" aria-label={tr("Fechar aviso")} onClick={() => setNotice(undefined)}>
-              <X size={14} />
-            </button>
-          </p>
-        )}
-        <div className="traveler-body">{sheetBody}</div>
-      </section>
+      {!wide && (
+        <section ref={sheetEl} className={"traveler-sheet is-" + sheet + (dragH !== undefined ? " is-dragging" : "")} style={dragH !== undefined ? { height: dragH } : undefined} aria-label={tr("Lugares e ações")}>
+          <button
+            className="traveler-handle"
+            aria-label={sheet === "full" ? tr("Recolher painel") : tr("Expandir painel")}
+            onPointerDown={onHandleDown}
+            onPointerMove={onHandleMove}
+            onPointerUp={onHandleUp}
+            onPointerCancel={() => {
+              drag.current = null;
+              setDragH(undefined);
+            }}
+          >
+            <span aria-hidden="true" />
+            {sheet === "full" ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+          </button>
+          <div className="traveler-peek">
+            <b>{summary}</b>
+            {status}
+          </div>
+          {sheet !== "peek" && tabs}
+          {noticeBar}
+          <div className="traveler-body" hidden={sheet === "peek"}>
+            {body}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
 
-function groupOf(p: Place): Group {
-  if (p.category.startsWith("svc:")) return transportKinds.some((k) => "svc:" + k.id === p.category) ? "transport" : "services";
-  if (["restaurant", "cafe", "bakery", "pastry", "ice_cream", "fast_food", "food_court"].includes(p.category)) return "food";
-  return NATURE.has(p.category) ? "nature" : "tourism";
-}
 const categoryText = (p: Place) => serviceLabel(p.category) ?? categories[p.category] ?? "Lugar";
 const distanceText = (km: number) => (km < 1 ? `${Math.round(km * 1000)} m` : `${formatNumber(km, 1)} km`);
 const activityPlace = (a: Trip["activities"][number]): Place => ({
@@ -740,23 +1108,42 @@ function GpsStatus({ gps, fix, choosing }: { gps: string; fix?: Fix; choosing: b
   return <p className="traveler-gps is-warn">{tr("Localização indisponível neste aparelho. Toque no mapa ou busque um endereço.")}</p>;
 }
 
-function PlaceRow({ place: p, km, visited, extra = [], onOpen }: { place: Place; km: number; visited: boolean; extra?: string[]; onOpen: () => void }) {
+function PlaceCard(props: { place: Place; km: number; visited: boolean; saved: boolean; active?: boolean; extra?: string[]; onOpen: () => void; onHover: (on: boolean) => void; onRoute: () => void; onSave: () => void }) {
   useLanguage();
+  const { place: p, km } = props;
   const open = openNow(p);
+  const photo = verifiedPhoto(p, 160);
+  const [failed, setFailed] = useState(false);
+  const c = categoryOf(p);
+  const Icon = categoryIcons[c];
   return (
-    <li>
-      <button className="traveler-row" onClick={onOpen}>
-        <span className="traveler-dot" style={{ background: groupColor[groupOf(p)] }} aria-hidden="true" />
-        <span className="traveler-row-text">
+    <li className={"tv-card" + (props.active ? " is-active" : "")} data-place={p.id} onMouseEnter={() => props.onHover(true)} onMouseLeave={() => props.onHover(false)}>
+      <button className="tv-card-main" onClick={props.onOpen} onFocus={() => props.onHover(true)} onBlur={() => props.onHover(false)}>
+        <span className="tv-thumb" style={{ ["--c" as string]: colorOf(p) }}>
+          {photo && !failed ? <img src={photo.url} alt="" loading="lazy" onError={() => setFailed(true)} /> : <Icon size={20} aria-hidden="true" />}
+        </span>
+        <span className="tv-card-text">
           <b>{p.name}</b>
           <small>
             {tr(categoryText(p))} · {distanceText(km)} · {tf("{min} min a pé", { min: walkMinutes(km) })}
-            {open === true ? " · " + tr("Aberto agora") : open === false ? " · " + tr("Fechado agora") : ""}
-            {visited ? " · " + tr("Visitado") : ""}
           </small>
-          {!!extra.length && <small className="traveler-why">{extra.join(" · ")}</small>}
+          <span className="tv-badges">
+            {open === true && <em className="is-open">{tr("Aberto agora")}</em>}
+            {open === false && <em className="is-closed">{tr("Fechado agora")}</em>}
+            {p.tags.fee === "no" && !props.extra?.length && <em>{tr("Gratuito")}</em>}
+            {props.visited && <em>{tr("Visitado")}</em>}
+          </span>
+          {!!props.extra?.length && <small className="traveler-why">{props.extra.join(" · ")}</small>}
         </span>
       </button>
+      <span className="tv-card-actions">
+        <button className="icon-button" aria-label={tf("Como chegar a {name}", { name: p.name })} title={tr("Como chegar")} onClick={props.onRoute}>
+          <Navigation size={16} />
+        </button>
+        <button className={"icon-button" + (props.saved ? " is-saved" : "")} aria-pressed={props.saved} aria-label={props.saved ? tf("{name} está salvo", { name: p.name }) : tf("Salvar {name}", { name: p.name })} title={props.saved ? tr("Salvo") : tr("Salvar")} onClick={props.onSave}>
+          {props.saved ? <BookmarkCheck size={16} /> : <Bookmark size={16} />}
+        </button>
+      </span>
     </li>
   );
 }
@@ -810,6 +1197,7 @@ function PlaceDetails(props: {
         {tr(categoryText(p))}
         {km !== undefined && ` · ${distanceText(km)} · ${tf("{min} min a pé", { min: walkMinutes(km) })} (${tr("estimativa")})`}
       </p>
+      {p.tags.description && <p className="traveler-desc">{p.tags.description}</p>}
       <ul className="traveler-facts">
         {addressOf(p) && (
           <li>
@@ -899,23 +1287,7 @@ function PlaceDetails(props: {
       </div>
       <p className="traveler-source">{tr("Transporte público com linhas e horários abre no app de mapas: o Gomes pelo Mundo não inventa linhas nem horários.")}</p>
 
-      <h3>{tr("Guardar")}</h3>
-      <div className="traveler-save">
-        <select value={collection} onChange={(e) => setCollection(e.target.value)} aria-label={tr("Coleção")}>
-          {[...new Set([defaultCollection, ...props.collections])].map((c) => (
-            <option key={c} value={c}>
-              {tr(c)}
-            </option>
-          ))}
-        </select>
-        <input value={newCollection} onChange={(e) => setNewCollection(e.target.value)} placeholder={tr("ou nova coleção")} aria-label={tr("Nova coleção")} maxLength={60} />
-        <button className="primary small" onClick={() => props.onWish(newCollection.trim() || collection)}>
-          <BookmarkPlus size={15} /> {tr("Quero conhecer")}
-        </button>
-        <button className={"secondary small" + (props.visited ? " is-on" : "")} aria-pressed={props.visited} onClick={props.onVisited}>
-          <Check size={15} /> {props.visited ? tr("Visitado") : tr("Marcar como visitado")}
-        </button>
-      </div>
+      {!!props.trips.length && <h3>{tr("Adicionar ao roteiro")}</h3>}
       {!!props.trips.length && (
         <div className="traveler-save">
           <select value={tripId} onChange={(e) => setTripId(e.target.value)} aria-label={tr("Viagem")}>
@@ -934,6 +1306,23 @@ function PlaceDetails(props: {
           </button>
         </div>
       )}
+      <h3>{tr("Guardar")}</h3>
+      <div className="traveler-save">
+        <select value={collection} onChange={(e) => setCollection(e.target.value)} aria-label={tr("Coleção")}>
+          {[...new Set([defaultCollection, ...props.collections])].map((c) => (
+            <option key={c} value={c}>
+              {tr(c)}
+            </option>
+          ))}
+        </select>
+        <input value={newCollection} onChange={(e) => setNewCollection(e.target.value)} placeholder={tr("ou nova coleção")} aria-label={tr("Nova coleção")} maxLength={60} />
+        <button className="primary small" onClick={() => props.onWish(newCollection.trim() || collection)}>
+          <BookmarkPlus size={15} /> {tr("Quero conhecer")}
+        </button>
+        <button className={"secondary small" + (props.visited ? " is-on" : "")} aria-pressed={props.visited} onClick={props.onVisited}>
+          <Check size={15} /> {props.visited ? tr("Visitado") : tr("Marcar como visitado")}
+        </button>
+      </div>
       {p.source && (
         <p className="traveler-source">
           <a href={p.source} target="_blank" rel="noreferrer">
@@ -1051,7 +1440,7 @@ function WishList({ wishes, origin, onOpen, onRemove, onVisited }: { wishes: Wis
                 return (
                   <li key={w.place.id + g.name} className="traveler-wish">
                     <button className="traveler-row" disabled={!p.coordinates} onClick={() => onOpen(p)}>
-                      <span className="traveler-dot" style={{ background: groupColor[groupOf(p)] }} aria-hidden="true" />
+                      <span className="traveler-dot" style={{ background: colorOf(p) }} aria-hidden="true" />
                       <span className="traveler-row-text">
                         <b>{p.name}</b>
                         <small>

@@ -46,7 +46,13 @@ export const serviceKinds: ServiceKind[] = [
   { id: "embassy", label: "Consulados e embaixadas", phrase: "embassy", match: [["office", ["diplomatic"]], ["amenity", ["embassy"]], ["diplomatic", ["embassy", "consulate"]]] },
 ];
 
-export const allServiceKinds = [...transportKinds, ...serviceKinds];
+export const shoppingKinds: ServiceKind[] = [
+  { id: "mall", label: "Shoppings", phrase: "shopping mall", match: [["shop", ["mall", "department_store"]]] },
+  { id: "market", label: "Mercados e feiras", phrase: "marketplace", match: [["amenity", ["marketplace"]]] },
+  { id: "souvenir", label: "Lembranças", phrase: "souvenir shop", match: [["shop", ["gift", "souvenir"]]] },
+];
+
+export const allServiceKinds = [...transportKinds, ...serviceKinds, ...shoppingKinds];
 
 export function serviceKindOf(tags: Record<string, string>): ServiceKind | undefined {
   return allServiceKinds.find((k) => k.match.some(([key, values]) => values.includes(tags[key] ?? "")));
@@ -133,7 +139,7 @@ const singular: Record<string, string> = {
   subway: "Estação de metrô", train: "Estação de trem", tram: "Parada de bonde", bus_stop: "Ponto de ônibus", bus_station: "Rodoviária",
   airport: "Aeroporto", parking: "Estacionamento", taxi: "Ponto de táxi", bike: "Bicicletas compartilhadas", pharmacy: "Farmácia",
   hospital: "Hospital", supermarket: "Mercado", toilets: "Banheiro público", atm: "Caixa eletrônico", fuel: "Posto de combustível",
-  info: "Informação turística", embassy: "Representação diplomática",
+  info: "Informação turística", embassy: "Representação diplomática", mall: "Shopping", market: "Mercado ou feira", souvenir: "Loja de lembranças",
 };
 export const serviceLabel = (category: string) => {
   const kind = allServiceKinds.find((k) => "svc:" + k.id === category);
@@ -142,7 +148,7 @@ export const serviceLabel = (category: string) => {
 
 /* ---------------- Filtros ---------------- */
 
-export type NearbyFilters = { openNow?: boolean; free?: boolean; accessible?: boolean; notVisited?: boolean };
+export type NearbyFilters = { openNow?: boolean; free?: boolean; paid?: boolean; accessible?: boolean; notVisited?: boolean };
 
 /** "Aberto agora" só aceita lugares com horário registrado e aberto neste minuto. */
 export function openNow(p: Place, now = new Date()): boolean | undefined {
@@ -155,6 +161,7 @@ export function filterNearby(places: Place[], f: NearbyFilters, visited: Set<str
   return places.filter((p) => {
     if (f.openNow && openNow(p, now) !== true) return false;
     if (f.free && p.tags.fee !== "no") return false;
+    if (f.paid && p.tags.fee !== "yes") return false;
     if (f.accessible && !["yes", "designated"].includes(p.tags.wheelchair ?? "")) return false;
     if (f.notVisited && visited.has(p.id)) return false;
     return true;
