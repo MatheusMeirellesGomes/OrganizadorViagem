@@ -765,6 +765,7 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
   const radiusIndex = Math.max(0, RADIUS_STEPS.findIndex((r) => r >= radiusDraft));
   const nearControls = (
     <div className="traveler-controls">
+      <section className="tv-section-card"><h3>{tr("Categorias")}</h3>
       <div className="traveler-cats" role="group" aria-label={tr("Categorias")}>
         {travelerCategories.map((c) => {
           const Icon = categoryIcons[c.id];
@@ -775,8 +776,9 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
           );
         })}
       </div>
+      </section>
       {osmSource && (
-        <div className="traveler-kinds" role="group" aria-label={tr("O que procurar")}>
+        <details className="tv-section-card tv-options" key={osmSource}><summary>{tr("O que procurar")}</summary><div className="traveler-kinds" role="group" aria-label={tr("O que procurar")}>
           {kindLists[osmSource].map((k) => {
             const on = kinds[osmSource].includes(k);
             return (
@@ -788,8 +790,9 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
           <button className="primary small" disabled={!center || !kinds[osmSource].length || !!loading} onClick={() => center && load([osmSource], center, radius, kinds, true)}>
             <Search size={14} /> {tr("Buscar")}
           </button>
-        </div>
+        </div></details>
       )}
+      <section className="tv-section-card"><h3>{tr("Filtros")}</h3>
       <div className="traveler-quick" role="group" aria-label={tr("Filtros")}>
         <button aria-pressed={!!filters.openNow} className={"chip small" + (filters.openNow ? " is-on" : "")} onClick={() => setFilters({ ...filters, openNow: !filters.openNow })}>
           <Clock size={14} aria-hidden="true" /> {tr("Aberto agora")}
@@ -874,6 +877,7 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
           </div>
         </div>
       )}
+      </section>
       <div className="traveler-results-head">
         <p role="status">
           {loading ? (
@@ -973,7 +977,7 @@ export function TravelerMode({ trips, activeTrip, onSaveTrip, onClose }: { trips
         <div className="traveler-scroll traveler-results">
           {today}
           {nearList}
-          <p className="traveler-source">{tr("Dados: OpenStreetMap, Wikidata e Wikipédia. Horários, preços e acessibilidade só aparecem quando registrados. Avaliações não são exibidas porque essas fontes não as têm.")}</p>
+          <details className="tv-section-card tv-options"><summary>{tr("Sobre os dados")}</summary><p className="traveler-source">{tr("Dados: OpenStreetMap, Wikidata e Wikipédia. Horários, preços e acessibilidade só aparecem quando registrados. Avaliações não são exibidas porque essas fontes não as têm.")}</p></details>
         </div>
       </div>
     );

@@ -1104,3 +1104,24 @@
 .tv-growing { color: var(--text-muted); font-weight: 400; white-space: nowrap; }
 .tv-growing svg { vertical-align: -2px; }
 .tv-more { list-style: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 12px 4px 4px; font-size: 0.85rem; color: var(--text-muted); text-align: center; }
+
+/* Cards separam navegação, descoberta e resultados. */
+.traveler-panel, .traveler-sheet { background: var(--surface-2); }
+.traveler-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 6px; overflow: visible; }
+.traveler-tabs button { min-height: 44px; white-space: normal; text-align: center; }
+.traveler-controls { gap: 14px; border: 0; }
+.tv-section-card { padding: 16px; border: 1px solid var(--line-soft); border-radius: 18px; background: var(--surface); box-shadow: 0 3px 12px rgb(0 0 0 / 0.03); }
+.tv-section-card h3 { margin: 0 0 12px; font-size: 13px; color: var(--text-muted); font-weight: 600; }
+.traveler-cats, .traveler-sheet .traveler-cats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; overflow: visible; }
+.tv-cat { min-width: 0; min-height: 68px; padding: 10px 4px; flex-direction: column; justify-content: center; border-radius: 12px; white-space: normal; text-align: center; font-size: 11px; }
+.tv-cat svg { width: 20px; height: 20px; }
+.tv-options summary { cursor: pointer; min-height: 28px; font-size: 13px; font-weight: 600; }
+.tv-options[open] summary { margin-bottom: 12px; }
+.traveler-empty { padding: 22px 18px; border: 1px dashed var(--line-soft); border-radius: 16px; background: var(--surface); line-height: 1.7; }
+.traveler-results > .tv-options { margin-top: 16px; }
+.traveler-results-head { flex-wrap: wrap; gap: 10px; padding: 4px; }
+.traveler-near { overflow-y: auto; overscroll-behavior: contain; }
+.traveler-near > .traveler-controls { max-height: none; overflow: visible; }
+.traveler-near > .traveler-results { flex: none; overflow: visible; padding-bottom: 24px; }
+.traveler-gps { line-height: 1.5; }
+@media (prefers-reduced-motion: reduce) { .today-traveler { transition: none; } }
