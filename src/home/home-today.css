@@ -8,7 +8,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   gap: 18px;
-  margin-bottom: 26px;
+  margin: 28px 0 32px;
 }
 .home-today:has(> .today-side:only-child) {
   grid-template-columns: 1fr;
@@ -256,4 +256,20 @@
     height: auto;
     min-height: 180px;
   }
+}
+
+/* Ações com espaço próprio abaixo da inspiração principal. */
+.home-today:has(> .today-side:only-child) > .today-side {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 20px;
+  align-items: stretch;
+}
+.today-traveler { border: 1px solid color-mix(in srgb, var(--brand) 30%, var(--line-soft)); padding: 24px; background: linear-gradient(135deg, #244f43, #3d7a63); box-shadow: 0 8px 24px rgb(20 40 30 / 0.12); }
+.today-traveler span:nth-child(2) { gap: 8px; }
+.today-traveler small { line-height: 1.6; }
+.today-traveler:hover { box-shadow: 0 12px 28px rgb(20 40 30 / 0.18); }
+@media (max-width: 700px) {
+  .home-today { margin-top: 22px; }
+  .home-today:has(> .today-side:only-child) > .today-side { grid-template-columns: 1fr; gap: 16px; }
+  .today-traveler { padding: 20px; }
 }
