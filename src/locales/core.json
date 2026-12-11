@@ -1,4 +1,5 @@
 {
+  "Sobre os dados": ["About the data", "Sobre los datos"],
   "Convite aceito. A viagem compartilhada está em Minhas viagens.": ["Invite accepted. The shared trip is in My trips.", "Invitación aceptada. El viaje compartido está en Mis viajes."],
   "Não foi possível aceitar o convite agora.": ["Could not accept the invite right now.", "No se pudo aceptar la invitación ahora."],
   "O compartilhamento ainda não está ativo no servidor (migração 003).": ["Sharing is not active on the server yet (migration 003).", "El uso compartido aún no está activo en el servidor (migración 003)."],
